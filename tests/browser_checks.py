@@ -231,6 +231,29 @@ def test_space_next_round_also_with_focused_summary(r: Runner) -> None:
         assert page.locator("#round-summary").is_hidden()
 
 
+def test_round_summary_sits_below_players(r: Runner) -> None:
+    view = r.create(("Ann", "Bob"))
+    state = r.clean(view["id"])
+    state["round_over"] = True
+    state["last_round"] = LAST_ROUND
+    r.store(view["id"], state)
+    with r.page() as page:
+        r.join(page, view, 0)
+        page.wait_for_selector("#round-summary:not([hidden])")
+        follows = page.evaluate(
+            """() => {
+                const players = document.querySelector('#players');
+                const summary = document.querySelector('#round-summary');
+                return !!(players.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING);
+            }"""
+        )
+        assert follows, "round summary must follow the player area"
+        players_box = page.locator("#players").bounding_box()
+        summary_box = page.locator("#round-summary").bounding_box()
+        assert players_box and summary_box
+        assert summary_box["y"] >= players_box["y"] + players_box["height"] - 1
+
+
 def test_winner_banner_scales_with_margin(r: Runner) -> None:
     for gap, scale in ((5, "scale-1"), (20, "scale-2"), (40, "scale-3")):
         view = r.create(("Ann", "Bob"))
@@ -877,6 +900,28 @@ def test_invite_dialog_waits_for_the_deal(r: Runner) -> None:
         page.wait_for_selector("#table-screen:not([hidden])")
         assert page.locator("#invite-dialog").evaluate("d => !d.open"), "invite dialog covered the deal"
         page.wait_for_selector("#invite-dialog[open]")
+
+
+def test_solo_bot_game_has_no_invite_dialog(r: Runner) -> None:
+    with r.page() as page:
+        page.goto(r.base_url + "/")
+        r.ready(page)
+        page.locator("#names").fill("Ann")
+        page.locator("#add-bot").check()
+        page.locator("#btn-start").click()
+        page.wait_for_selector("#table-screen:not([hidden])")
+        page.wait_for_timeout(1500)  # past openInvitesAfterDeal's delay
+        assert page.locator("#invite-dialog").evaluate("d => !d.open")
+        assert page.locator('#dock [data-action="invite"]').count() == 0
+
+        game_id = page.evaluate("() => new URL(location.href).searchParams.get('game')")
+        state = r.clean(game_id)
+        state["winner"] = 0
+        state["players"][0]["total"] = 210
+        state["players"][1]["total"] = 180
+        r.store(game_id, state)
+        page.wait_for_selector("#winner-banner:not([hidden])")
+        assert page.locator('#dock [data-action="invite"]').count() == 0
 
 
 def test_no_invite_button_at_round_end(r: Runner) -> None:

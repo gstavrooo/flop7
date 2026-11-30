@@ -679,8 +679,9 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
   .icon-btn { width: 44px; height: 44px; }
   .btn-icon { font-size: 18px; }
   .main { padding: 8px; }
-  /* Two compact columns keep a whole table on screen instead of a long scroll. */
-  .players { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  /* One seat per row. The table scrolls inside .main when there are many players;
+   * the page and dock stay fixed. app.js follows the active seat on turn changes. */
+  .players { grid-template-columns: 1fr; gap: 8px; }
   .dock { padding: 6px 8px 0; }
   .dock-prompt { font-size: 14px; min-height: 2.2em; }
   .dock .btn { flex: 1 1 auto; }

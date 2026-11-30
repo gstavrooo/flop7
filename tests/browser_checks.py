@@ -1058,9 +1058,10 @@ def test_mobile_layout_fits_portrait_and_landscape(r: Runner) -> None:
             assert dialog["height"] <= viewport["height"] * 0.93, f"rules dialog too tall: {dialog}"
 
 
-def test_mobile_table_fits_without_any_scrolling(r: Runner) -> None:
-    """A normal phone game shows every seat at once; no page or table scroll."""
+def test_mobile_players_stack_one_per_row(r: Runner) -> None:
+    """A phone shows one seat per row; only .main scrolls when the table is long."""
     for names in (
+        ("Ann", "Bob"),
         ("Ann", "Bob", "Chris", "Dana"),
         ("Ann", "Bob", "Chris", "Dana", "Emi", "Finn"),
     ):
@@ -1076,19 +1077,38 @@ def test_mobile_table_fits_without_any_scrolling(r: Runner) -> None:
             metrics = page.evaluate(
                 """() => {
                      const main = document.querySelector('.main');
-                     const cards = [...document.querySelectorAll('.player-card')]
+                     const grid = document.querySelector('#players');
+                     const boxes = [...document.querySelectorAll('.player-card')]
                        .map(c => c.getBoundingClientRect());
                      return {
-                       pageExtra: document.documentElement.scrollHeight - window.innerHeight,
-                       mainExtra: main.scrollHeight - main.clientHeight,
-                       lastBottom: Math.max(...cards.map(c => c.bottom)),
-                       dockTop: document.querySelector('#dock').getBoundingClientRect().top
+                       pageExtra: document.body.scrollHeight - window.innerHeight,
+                       horizontal: document.documentElement.scrollWidth - window.innerWidth,
+                       xs: boxes.map(b => Math.round(b.x)),
+                       widths: boxes.map(b => Math.round(b.width)),
+                       ys: boxes.map(b => Math.round(b.y)),
+                       gridWidth: Math.round(grid.getBoundingClientRect().width),
+                       bodyOverflow: getComputedStyle(document.body).overflowY,
+                       mainOverflow: getComputedStyle(main).overflowY
                      };
                    }"""
             )
             assert metrics["pageExtra"] <= 1, metrics
-            assert metrics["mainExtra"] <= 1, f"table needs scrolling: {metrics}"
-            assert metrics["lastBottom"] <= metrics["dockTop"] + 1, metrics
+            assert metrics["horizontal"] <= 1, metrics
+            assert metrics["bodyOverflow"] == "hidden" and metrics["mainOverflow"] == "auto", metrics
+            assert len(set(metrics["xs"])) == 1, f"cards not in one column: {metrics}"
+            assert all(abs(w - metrics["gridWidth"]) <= 1 for w in metrics["widths"]), metrics
+            assert metrics["ys"] == sorted(metrics["ys"]) and len(set(metrics["ys"])) == len(names), metrics
+            # Even the last seat can be brought above the dock by scrolling .main.
+            reached = page.evaluate(
+                """() => {
+                     const main = document.querySelector('.main');
+                     main.scrollTop = main.scrollHeight;
+                     const cards = [...document.querySelectorAll('.player-card')];
+                     const dockTop = document.querySelector('#dock').getBoundingClientRect().top;
+                     return cards.at(-1).getBoundingClientRect().bottom <= dockTop + 1;
+                   }"""
+            )
+            assert reached, "last seat is unreachable by scrolling"
 
 
 def test_copy_feedback_stays_inside_invite_dialog(r: Runner) -> None:

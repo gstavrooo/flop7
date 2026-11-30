@@ -266,7 +266,7 @@ def test_winner_banner_scales_with_margin(r: Runner) -> None:
             r.join(page, view, 0)
             page.wait_for_selector("#winner-banner:not([hidden])")
             assert scale in page.locator("#winner-banner").get_attribute("class")
-            assert "Ann wins" in page.locator("#winner-title").inner_text()
+            assert "Ann wins" in page.locator("#winner-title").text_content()
             assert str(gap) in page.locator("#winner-margin").inner_text()
 
 
@@ -445,10 +445,13 @@ def test_language_theme_and_rules_round_trip(r: Runner) -> None:
         assert page.evaluate("() => document.documentElement.lang") == "en"
         page.locator("#btn-language").click()
         assert page.evaluate("() => document.documentElement.lang") == "de"
-        assert page.locator("#setup-title").inner_text() == "Neues Spiel"
+        assert page.locator("#setup-title").text_content() == "Neues Spiel"
         page.locator("#btn-language").click()
         assert page.evaluate("() => document.documentElement.lang") == "en"
-        assert page.locator("#setup-title").inner_text() == "New game"
+        assert page.locator("#setup-title").text_content() == "New game"
+        assert (
+            page.locator("#setup-title").evaluate("el => getComputedStyle(el).textTransform") == "uppercase"
+        )
 
         # Only two modes now: the toggle alternates light and dark forever.
         page.evaluate("() => Flop7Theme.set('light')")
@@ -523,7 +526,7 @@ def test_dark_mode_neutral_history(r: Runner) -> None:
         page.evaluate("() => Flop7Theme.set('dark')")
         dark = colours()
         assert light == dark, "round history must stay theme-neutral"
-        assert light[0] == "rgb(17, 17, 17)" and light[1] == "rgb(142, 230, 240)"
+        assert light[0] == "rgb(17, 17, 17)" and light[1] == "rgb(141, 220, 255)"
 
 
 def test_two_devices_live_updates(r: Runner) -> None:
@@ -1265,7 +1268,15 @@ def test_text_contrast_on_dotted_background_and_topbar(r: Runner) -> None:
         const x = lum(a), y = lum(b);
         return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
       };
-      const hex = (s) => s.replace('#', '').match(/../g).map((h) => parseInt(h, 16));
+      // Tokens use 8-digit hex (e.g. #17171720); composite alpha over --bg so
+      // the texture is measured as rendered, not as an opaque near-black.
+      const hex = (s) => {
+        let raw = s.replace('#', '').trim();
+        if (raw.length === 3) raw = raw.split('').map((c) => c + c).join('');
+        const parts = raw.match(/../g).map((h) => parseInt(h, 16));
+        return { rgb: parts.slice(0, 3), a: parts.length > 3 ? parts[3] / 255 : 1 };
+      };
+      const over = (fg, alpha, bg) => fg.map((c, i) => c * alpha + bg[i] * (1 - alpha));
       const bgOf = (el) => {
         let node = el;
         while (node) {
@@ -1276,6 +1287,9 @@ def test_text_contrast_on_dotted_background_and_topbar(r: Runner) -> None:
         return [0, 0, 0];
       };
       const root = document.documentElement;
+      const dot = hex(css(root, '--dot'));
+      const muted = hex(css(root, '--muted'));
+      const page = hex(css(root, '--bg')).rgb;
       return {
         hint: ratio(rgb(css(document.querySelector('.hint'), 'color')),
                     bgOf(document.querySelector('.hint'))),
@@ -1283,7 +1297,7 @@ def test_text_contrast_on_dotted_background_and_topbar(r: Runner) -> None:
                     bgOf(document.querySelector('#btn-rules'))),
         pressed: ratio(rgb(css(document.querySelector('#btn-sound'), 'color')),
                        bgOf(document.querySelector('#btn-sound'))),
-        dotVsText: Math.abs(lum(hex(css(root, '--dot'))) - lum(hex(css(root, '--muted'))))
+        dotVsText: Math.abs(lum(over(dot.rgb, dot.a, page)) - lum(muted.rgb))
       };
     }"""
     with r.page() as page:

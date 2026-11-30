@@ -1,60 +1,79 @@
 /* Flop7 — neo-brutalist, no-build stylesheet (spec 6.2).
- * Accent surfaces keep black text/icons in BOTH themes: they are light islands
- * in dark mode, so bright backgrounds never lose contrast. */
+ * Design tokens follow the shared just-grk stylesheet (web/style.css,
+ * byte-identical to grk.neocities.org/style.css). The CSP forbids external
+ * stylesheets (style-src 'self'), so the palette is vendored here; keep both
+ * files in sync when the shared design changes. Flop7 aliases below let the
+ * game components keep their original custom-property names. Accent surfaces
+ * keep black text/icons in BOTH themes: bright islands in dark mode. */
 
 :root {
-  --paper: #f4f1e8;
-  --ink: #111111;
+  /* Shared just-grk palette. */
+  --bg: #f5efdf;
   --surface: #fffdf7;
-  --muted: #454137; /* body text on paper: >= 9:1 (WCAG AA) */
-  --dot: #c9c2b2;   /* dotted paper texture, deliberately lighter than text */
+  --text: #171717;
+  --muted: #555;
+  --rule: #17171726;
+  --yellow: #ffdf45;
+  --pink: #ff8ec7;
+  --blue: #8ddcff;
+  --focus: #165d9c;
+  --shadow-color: var(--text);
+  --shadow: 6px 6px 0 var(--shadow-color);
+  --shadow-sm: 3px 3px 0 var(--shadow-color);
+  --line-width: 3px;
+  --line-thin-width: 2px;
+  --dot: #17171720;
+  --font: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  /* Flop7 aliases: existing component selectors keep their names. */
+  --paper: var(--bg);
+  --ink: var(--text);
+  --cyan: var(--blue);
   --border: #111111; /* black edge for bright accent islands */
-  --shadow: #111111; /* black shadow for bright accent islands */
-  --line: #111111;   /* neutral structural outline */
-  --edge-shadow: #111111; /* neutral structural shadow */
-  --progress-line: #111111;
-  --yellow: #ffd93d;
-  --pink: #ff8fc7;
-  --cyan: #8ee6f0;
+  --line: var(--text); /* neutral structural outline */
+  --edge-shadow: var(--shadow-color);
+  --progress-line: var(--text);
+  --shadow-offset: 6px;
+  --border-width: var(--line-width);
+
+  /* Game-only accents. */
   --green: #9ee37d;
   --violet: #c4a6f5;
   --bust: #ff9d9d;
-  --stayed: #cbd9e6; /* distinct from cyan number cards / summary */
+  --stayed: #cbd9e6; /* distinct from blue number cards / summary */
   --frozen: #9fd0ff;
-  --shadow-offset: 5px;
-  --border-width: 3px;
+
   --dock-height: 200px;
   color-scheme: light;
-  font-family: "Courier New", "Liberation Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  font-family: var(--font);
   color: var(--ink);
   background: var(--paper);
 }
 
 :root[data-theme="light"] {
-  --paper: #f4f1e8;
-  --ink: #111111;
+  --bg: #f5efdf;
   --surface: #fffdf7;
-  --muted: #454137; /* body text on paper: >= 9:1 (WCAG AA) */
-  --dot: #c9c2b2;   /* dotted paper texture, deliberately lighter than text */
+  --text: #171717;
+  --muted: #555;
+  --rule: #17171726;
+  --focus: #165d9c;
+  --shadow-color: var(--text);
+  --dot: #17171720;
   --border: #111111;
-  --shadow: #111111;
-  --line: #111111;
-  --edge-shadow: #111111;
-  --progress-line: #111111;
   color-scheme: light;
 }
 
 :root[data-theme="dark"] {
-  --paper: #14130f;
-  --ink: #f5f2e9;
-  --surface: #24221e;
-  --muted: #d8d2c2;
-  --dot: #4a463d;   /* dark paper texture, deliberately darker than text */
+  --bg: #171717;
+  --surface: #252525;
+  --text: #f5efdf;
+  --muted: #c4bfae;
+  --rule: #ffffff24;
+  --focus: var(--blue);
+  --shadow-color: #000000;
+  --dot: #ffffff20;
   --border: #000000;
-  --shadow: #000000;
-  --line: #c9c2b2;
-  --edge-shadow: #6b6457;
-  --progress-line: #c9c2b2;
   color-scheme: dark;
 }
 
@@ -75,23 +94,24 @@ body {
   color: var(--ink);
   background-color: var(--paper);
   background-image: radial-gradient(var(--dot) 1px, transparent 1px);
-  background-size: 16px 16px;
-  font-family: "Courier New", "Liberation Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  background-size: 18px 18px;
+  font-family: var(--font);
   font-size: 15px;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 h1, h2, h3, .wordmark, .winner-title {
-  /* "Arial Black" is absent on Linux/Android: keep the heavy look via weight. */
-  font-family: "Arial Black", "Arial Bold", "Helvetica Neue", system-ui, sans-serif;
-  font-weight: 900;
-  letter-spacing: 0.02em;
+  font-family: var(--font);
+  font-weight: 800;
+  letter-spacing: .04em;
+  line-height: 1.1;
+  text-transform: uppercase;
 }
 
 button { font-family: inherit; }
 
 :focus-visible {
-  outline: 3px dashed var(--ink);
+  outline: 3px dashed var(--focus);
   outline-offset: 3px;
 }
 
@@ -120,7 +140,7 @@ button { font-family: inherit; }
   color: #111;
   background: var(--yellow);
   border: var(--border-width) solid #111;
-  box-shadow: 4px 4px 0 #111;
+  box-shadow: var(--shadow-sm);
   font-weight: bold;
   text-decoration: none;
   transform: translateY(-200%);
@@ -165,18 +185,18 @@ button { font-family: inherit; }
   padding: 10px 16px;
   border-bottom: var(--border-width) solid var(--border);
   background: var(--yellow);
-  box-shadow: 0 var(--shadow-offset) 0 var(--shadow);
+  box-shadow: 0 var(--shadow-offset) 0 var(--shadow-color);
 }
 
 .brand { display: flex; align-items: baseline; gap: 14px; min-width: 0; }
 
 .wordmark {
   display: inline-block;
-  font-size: 26px;
+  font-size: 1.5rem;
   color: var(--ink); /* --surface is dark in dark mode: never black-on-black */
   background: var(--surface);
   border: var(--border-width) solid var(--line);
-  box-shadow: 3px 3px 0 var(--edge-shadow);
+  box-shadow: var(--shadow-sm);
   padding: 2px 10px;
   transform: rotate(-4deg);
   white-space: nowrap;
@@ -206,7 +226,8 @@ button { font-family: inherit; }
   color: var(--ink); /* readable on --surface in both themes */
   background: var(--surface);
   border: var(--border-width) solid var(--line);
-  box-shadow: 3px 3px 0 var(--edge-shadow);
+  box-shadow: var(--shadow-sm);
+  transition: transform .12s, box-shadow .12s;
   cursor: pointer;
 }
 
@@ -221,8 +242,10 @@ button { font-family: inherit; }
   font-size: 20px;
   line-height: 1;
 }
-.icon-btn:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--edge-shadow); }
-.icon-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--edge-shadow); }
+@media (hover: hover) {
+  .icon-btn:hover { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow-color); }
+}
+.icon-btn:active { transform: translate(3px, 3px); box-shadow: 0 0 0 var(--shadow-color); }
 
 /* ---------- setup (6.4) ---------- */
 .storage-hint {
@@ -243,7 +266,7 @@ button { font-family: inherit; }
   margin: 0 auto;
   padding: 24px 16px;
 }
-.screen-title { font-size: 30px; margin: 0 0 6px; }
+.screen-title { font-size: clamp(2rem, 8vw, 3.25rem); margin: 0 0 6px; }
 .hint { color: var(--muted); margin: 0 0 18px; }
 
 .player-box {
@@ -274,7 +297,7 @@ button { font-family: inherit; }
   color: #111;
   background: var(--violet);
   border: var(--border-width) solid #111;
-  box-shadow: 3px 3px 0 #111;
+  box-shadow: var(--shadow-sm);
   white-space: nowrap;
 }
 
@@ -302,12 +325,15 @@ button { font-family: inherit; }
   font-weight: bold;
   color: #111;
   background: var(--cyan);
-  border: var(--border-width) solid #111;
-  box-shadow: 4px 4px 0 #111;
+  border: var(--border-width) solid var(--border);
+  box-shadow: var(--shadow-sm);
+  transition: transform .12s, box-shadow .12s;
   cursor: pointer;
 }
-.btn:hover { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 #111; }
-.btn:active { transform: translate(3px, 3px); box-shadow: 1px 1px 0 #111; }
+@media (hover: hover) {
+  .btn:hover { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow-color); }
+}
+.btn:active { transform: translate(3px, 3px); box-shadow: 0 0 0 var(--shadow-color); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 .btn-primary { background: var(--green); font-size: 18px; }
 .btn-hit { background: var(--yellow); }
@@ -353,10 +379,10 @@ button { font-family: inherit; }
 .player-card.is-turn :focus-visible,
 .player-card.is-turn:focus-visible { outline-color: #111; }
 
-.player-name { font-family: "Arial Black", "Arial Bold", system-ui, sans-serif; font-weight: 900; font-size: 17px; margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.player-name { font-family: var(--font); font-weight: 800; font-size: .9rem; margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .turn-marker { color: #111; }
 .you-tag {
-  font-family: "Courier New", "Liberation Mono", ui-monospace, monospace;
+  font-family: var(--font);
   font-size: 11px;
   text-transform: uppercase;
   padding: 2px 6px;
@@ -440,7 +466,7 @@ button { font-family: inherit; }
 .card.card-new {
   position: relative;
   z-index: 1;
-  box-shadow: 0 0 0 3px var(--pink), 3px 3px 0 #111;
+  box-shadow: 0 0 0 3px var(--pink), var(--shadow-sm);
 }
 .second-flag { font-weight: bold; color: #111; background: var(--green); border: 2px solid #111; padding: 2px 6px; }
 .deal-hint {
@@ -464,7 +490,7 @@ button { font-family: inherit; }
   border: var(--border-width) solid #111;
   box-shadow: var(--shadow-offset) var(--shadow-offset) 0 #111;
 }
-.summary-title { font-size: 20px; margin: 0 0 8px; }
+.summary-title { font-size: clamp(1.2rem, 4vw, 1.6rem); margin: 0 0 8px; }
 .round-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .round-results li { font-weight: bold; }
 
@@ -474,14 +500,14 @@ button { font-family: inherit; }
   text-align: center;
   background: var(--yellow);
   color: #111;
-  border: 4px solid #111;
-  box-shadow: 8px 8px 0 #111;
+  border: var(--border-width) solid var(--border);
+  box-shadow: var(--shadow);
   transform-origin: center;
 }
 .winner-banner.scale-1 { transform: scale(1); }
 .winner-banner.scale-2 { transform: scale(1.06) rotate(-1deg); }
 .winner-banner.scale-3 { transform: scale(1.14) rotate(2deg); }
-.winner-title { display: block; font-size: 30px; }
+.winner-title { display: block; font-size: clamp(1.8rem, 7vw, 2.6rem); }
 .winner-margin { display: block; font-weight: bold; }
 
 .tie-banner {
@@ -549,7 +575,7 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
   color: #111;
   background: var(--bust);
   border: var(--border-width) solid #111;
-  box-shadow: 4px 4px 0 #111;
+  box-shadow: var(--shadow-sm);
   font-weight: bold;
   text-align: center;
 }
@@ -574,7 +600,7 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
   color: #111;
   background: var(--yellow);
   border: 2px solid #111;
-  box-shadow: 4px 4px 0 #111;
+  box-shadow: var(--shadow-sm);
   font-size: 13px;
   font-weight: bold;
   text-align: center;
@@ -600,11 +626,11 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
   padding: 20px;
   color: var(--ink);
   background: var(--surface);
-  border: 4px solid var(--line);
-  box-shadow: 10px 10px 0 var(--edge-shadow);
+  border: var(--border-width) solid var(--line);
+  box-shadow: var(--shadow);
 }
 .dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
-.dialog-title { font-size: 22px; margin: 0 0 12px; }
+.dialog-title { font-size: clamp(1.2rem, 4vw, 1.6rem); margin: 0 0 12px; }
 .dialog-hint { color: var(--muted); margin: 0 0 14px; font-size: 13px; }
 .invite-feedback { margin: 0 0 10px; min-height: 1.4em; font-weight: bold; }
 .dialog-body { white-space: pre-line; margin: 0 0 16px; }
@@ -648,7 +674,7 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
 /* ---------- mobile (spec 8: 390x844) ---------- */
 @media (max-width: 520px) {
   .tagline { display: none; }
-  .wordmark { font-size: 21px; }
+  .wordmark { font-size: 1.25rem; }
   .topbar { padding: 8px 10px; }
   .icon-btn { width: 44px; height: 44px; }
   .btn-icon { font-size: 18px; }
@@ -659,7 +685,6 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
   .dock-prompt { font-size: 14px; min-height: 2.2em; }
   .dock .btn { flex: 1 1 auto; }
   .waiting-bar { margin-left: -8px; margin-right: -8px; }
-  .screen-title { font-size: 24px; }
   .player-card { min-height: 0; padding: 8px; }
   .player-name { font-size: 13px; margin-bottom: 2px; }
   .player-line { font-size: 11px; margin: 1px 0; }
@@ -714,6 +739,7 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; }
   .card.card-deal { animation: none; }
   .waiting-fill.w-wait, .waiting-fill.w-think { animation: none; transform: translateX(0); }
 }

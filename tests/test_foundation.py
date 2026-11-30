@@ -41,3 +41,20 @@ def test_gitleaks_allowlist_covers_smoke_token():
     assert literals, "no deliberate foreign-token literal found in smoke.sh"
     for literal in literals:
         assert any(pattern.search(literal) for pattern in patterns), f"{literal} is not allowlisted"
+
+
+def test_css_follows_shared_grk_palette():
+    """Flop7 vendors the just-grk palette; key tokens must not drift silently."""
+    css = (ROOT / "app/static/style.css").read_text(encoding="utf-8")
+    for token, value in (
+        ("--bg", "#f5efdf"),
+        ("--text", "#171717"),
+        ("--yellow", "#ffdf45"),
+        ("--pink", "#ff8ec7"),
+        ("--blue", "#8ddcff"),
+        ("--focus", "#165d9c"),
+        ("--dot", "#17171720"),
+        ("--shadow", "6px 6px 0 var(--shadow-color)"),
+    ):
+        assert f"{token}: {value}" in css, f"{token} drifted from the shared palette"
+    assert "font-family: var(--font)" in css

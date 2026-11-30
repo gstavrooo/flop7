@@ -457,7 +457,7 @@ button { font-family: inherit; }
 
 /* ---------- round summary + winner (6.5) ---------- */
 .round-summary {
-  margin-bottom: 18px;
+  margin-top: 18px;
   padding: 14px;
   background: var(--cyan);
   color: #111;

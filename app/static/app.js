@@ -296,6 +296,11 @@
     return Object.keys(tokens).some(function (key) { return controls(Number(key)); });
   }
 
+  // One human seat plus a bot has nobody to invite: the only link would be your own.
+  function hasInvites() {
+    return inviteSeats.length > 1;
+  }
+
   function actorSeat() {
     if (!game) return mySeat;
     if (game.pending && game.pending.length && Number.isInteger(game.pending[0].by)) {
@@ -696,7 +701,7 @@
     if (game.winner !== null) {
       promptText = t("winner.title", { name: game.players[game.winner].name });
       if (anyControl()) actions.push(["btn-next", t("action.rematch"), "rematch", undefined]);
-      if (inviteSeats.length) actions.push(["btn", t("action.invite"), "invite", undefined]);
+      if (hasInvites()) actions.push(["btn", t("action.invite"), "invite", undefined]);
       level = "ready";
     } else if (game.round_over) {
       promptText = t("dock.break");
@@ -1004,7 +1009,7 @@
   }
 
   function openInvites() {
-    if (!inviteSeats.length) return; // spectators and joined guests have no links
+    if (!hasInvites()) return; // spectators, joined guests and solo-bot games have no links to share
     renderInviteList();
     inviteSignature = inviteSignatureKey();
     if (inviteFeedbackTimer) { clearTimeout(inviteFeedbackTimer); inviteFeedbackTimer = null; }
@@ -1015,6 +1020,7 @@
 
   // Let the opening deal play on the table before covering it with the dialog.
   function openInvitesAfterDeal() {
+    if (!hasInvites()) return;
     const id = gameId;
     const count = game ? game.players.length : 2;
     const wait = DEAL_STEP_MS * (count - 1) + DEAL_DURATION_MS + 400;

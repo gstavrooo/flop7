@@ -64,7 +64,7 @@
     mode = next;
     document.documentElement.setAttribute("data-theme", next);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", next === "dark" ? "#14130f" : "#f4f1e8");
+    if (meta) meta.setAttribute("content", next === "dark" ? "#171717" : "#f5efdf");
     Storage.set("theme", next);
     document.dispatchEvent(new CustomEvent("flop7:themechange", { detail: { theme: next } }));
   }

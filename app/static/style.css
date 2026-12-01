@@ -673,19 +673,22 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
 
 /* ---------- mobile (spec 8: 390x844) ---------- */
 @media (max-width: 520px) {
+  :root { --dock-height: 160px; } /* 200px eats a quarter of a phone screen */
   .tagline { display: none; }
-  .wordmark { font-size: 1.25rem; }
-  .topbar { padding: 8px 10px; }
-  .icon-btn { width: 44px; height: 44px; }
-  .btn-icon { font-size: 18px; }
+  .wordmark { font-size: 1.15rem; padding: 2px 8px; }
+  .topbar { padding: 6px 8px; gap: 8px; }
+  .top-actions { gap: 6px; }
+  .icon-btn { width: 36px; height: 36px; }
+  .btn-icon { font-size: 16px; }
   .main { padding: 8px; }
   /* One seat per row. The table scrolls inside .main when there are many players;
    * the page and dock stay fixed. app.js follows the active seat on turn changes. */
   .players { grid-template-columns: 1fr; gap: 8px; }
   .dock { padding: 6px 8px 0; }
-  .dock-prompt { font-size: 14px; min-height: 2.2em; }
+  .dock-event { margin-top: 1px; }
+  .dock-prompt { font-size: 14px; min-height: 2em; margin: 4px 0; }
   .dock .btn { flex: 1 1 auto; }
-  .waiting-bar { margin-left: -8px; margin-right: -8px; }
+  .waiting-bar { margin: 4px -8px 0; }
   .player-card { min-height: 0; padding: 8px; }
   .player-name { font-size: 13px; margin-bottom: 2px; }
   .player-line { font-size: 11px; margin: 1px 0; }
@@ -720,11 +723,14 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
 /* Landscape phones and short windows: keep the dock and dialogs usable. */
 @media (max-height: 560px) {
   :root { --dock-height: 140px; }
-  .topbar { padding: 6px 10px; }
-  .icon-btn { width: 44px; height: 44px; }
+  .topbar { padding: 6px 8px; gap: 8px; }
+  .top-actions { gap: 6px; }
+  .icon-btn { width: 36px; height: 36px; }
   .btn-icon { font-size: 16px; }
   .dock { padding-top: 6px; }
+  .dock-event { margin-top: 1px; }
   .dock-prompt { min-height: 1.6em; margin: 4px 0; font-size: 14px; }
+  .waiting-bar { margin-top: 4px; }
   .dialog { max-height: 92vh; }
   /* Landscape has very little vertical room: make a whole player card fit. */
   .player-card { min-height: 0; padding: 6px; }

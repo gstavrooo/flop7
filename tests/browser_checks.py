@@ -1275,6 +1275,52 @@ def test_topbar_icon_labels_and_sound_pressed(r: Runner) -> None:
         assert page.locator("#btn-sound").get_attribute("aria-label")
 
 
+def test_mobile_toolbar_and_dock_are_compact(r: Runner) -> None:
+    """All five icons clear the wordmark; the dock stays low without clipping actions."""
+    view = r.create(("Ann", "Bob"))
+    r.store(view["id"], r.clean(view["id"]))  # deterministic: no deal-time pending action
+    with r.page(MOBILE) as page:
+        r.join(page, view, 0)
+        page.wait_for_selector('[data-action="hit"]')
+
+        def gap() -> float:
+            return page.evaluate(
+                """() => {
+                     const word = document.querySelector('.wordmark').getBoundingClientRect();
+                     const actions = document.querySelector('.top-actions').getBoundingClientRect();
+                     return actions.left - word.right;
+                   }"""
+            )
+
+        assert gap() >= 8, f"toolbar icons crowd the wordmark: {gap()}"
+        # A wider brand (e.g. a device with a larger font) must not collide either.
+        page.evaluate("() => { document.querySelector('.wordmark').textContent = 'FLOP7 PLUS'; }")
+        assert gap() >= 8, f"toolbar overlaps with a wider wordmark: {gap()}"
+
+        sizes = page.evaluate(
+            """() => [...document.querySelectorAll('.top-actions .icon-btn')]
+                 .map(b => b.getBoundingClientRect().width)"""
+        )
+        assert sizes and max(sizes) <= 38, sizes
+
+        dock = page.locator("#dock").bounding_box()
+        assert dock and dock["height"] <= 165, f"mobile dock too tall: {dock}"
+        actions = page.evaluate(
+            """() => {
+                 const dock = document.querySelector('#dock').getBoundingClientRect();
+                 const bar = document.querySelector('#dock-actions');
+                 const buttons = [...bar.querySelectorAll('button')].map(b => b.getBoundingClientRect());
+                 return {
+                   minHeight: Math.min(...buttons.map(b => b.height)),
+                   inside: buttons.every(b => b.top >= dock.top - 1 && b.bottom <= dock.bottom + 1),
+                   scrolls: bar.scrollHeight > bar.clientHeight + 1
+                 };
+               }"""
+        )
+        assert actions["minHeight"] >= 44, actions
+        assert actions["inside"] and not actions["scrolls"], actions
+
+
 def test_text_contrast_on_dotted_background_and_topbar(r: Runner) -> None:
     """Grey hint text and top-left controls must stay readable in both themes."""
     measure = """() => {

@@ -223,9 +223,13 @@ class FakeResponse:
         return self.body
 
 
-def test_alwaysdata_health_poll_succeeds_and_rejects_bad_json() -> None:
-    """The opener must receive timeout as a keyword: urlopen's second positional arg is data."""
-    responses = [b'{"ok": false}', b'{"ok": true}']
+def test_alwaysdata_health_poll_accepts_only_the_expected_revision() -> None:
+    """Old and missing revisions are rejected before the expected one is accepted."""
+    responses = [
+        b'{"ok": true, "revision": "old"}',
+        b'{"ok": true}',
+        b'{"ok": true, "revision": "new"}',
+    ]
     calls: list[str] = []
 
     def opener(url: str, *, timeout: float) -> FakeResponse:
@@ -234,18 +238,25 @@ def test_alwaysdata_health_poll_succeeds_and_rejects_bad_json() -> None:
         return FakeResponse(responses.pop(0))
 
     url = "https://gstavrooo.alwaysdata.net"
-    alwaysdata.wait_for_health(url, max_polls=2, interval=1, sleep=lambda _: None, opener=opener)
-    assert calls == [f"{url}/api/health"] * 2
-    assert alwaysdata.probe_health(url, lambda _u, *, timeout: FakeResponse(b"not json")) is False
+    alwaysdata.wait_for_health(
+        url, expected_revision="new", max_polls=3, interval=1, sleep=lambda _: None, opener=opener
+    )
+    assert calls == [f"{url}/api/health"] * 3
+
+
+def test_alwaysdata_health_probe_rejects_bad_json() -> None:
+    url = "https://gstavrooo.alwaysdata.net"
+    assert alwaysdata.probe_health(url, lambda _u, *, timeout: FakeResponse(b"not json")) is None
 
 
 def test_alwaysdata_health_poll_times_out() -> None:
     def opener(_url: str, *, timeout: float) -> FakeResponse:
-        return FakeResponse(b'{"ok": false}')
+        return FakeResponse(b'{"ok": true, "revision": "old"}')
 
     with pytest.raises(alwaysdata.AlwaysDataError, match="did not become healthy"):
         alwaysdata.wait_for_health(
             "https://gstavrooo.alwaysdata.net",
+            expected_revision="new",
             max_polls=2,
             interval=1,
             sleep=lambda _: None,
@@ -261,7 +272,17 @@ def test_alwaysdata_workflow_follows_main_automatically() -> None:
     assert '- cron: "23 5 * * *"' in workflow
     assert "workflow_dispatch:" in workflow
     assert "ref: ${{ inputs.ref || github.sha }}" in workflow
+    assert "EXPECTED_REVISION: ${{ steps.revision.outputs.sha }}" in workflow
     assert "ALWAYS_DATA_API_KEY" in workflow
+
+
+def test_alwaysdata_workflow_pins_the_ssh_host_key() -> None:
+    """The deploy must never learn the host key from the network it is trusting."""
+    workflow = (SCRIPTS.parent / ".github/workflows/deploy-alwaysdata.yml").read_text(encoding="utf-8")
+    assert "ssh-keyscan" not in workflow
+    assert "StrictHostKeyChecking=yes" in workflow
+    assert "ALWAYS_DATA_KNOWN_HOSTS" in workflow
+    assert "refusing to trust a live scan" in workflow
 
 
 def test_render_deploy_steps_are_paused_but_kept() -> None:

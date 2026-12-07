@@ -293,6 +293,12 @@ def _apply_pending(state: State, pending: dict[str, Any], rng: Any) -> None:
         if state["players"][target]["status"] == "active" and not state["round_over"]:
             for card in deferred:
                 _create_pending(state, target, card, "flip3")
+        else:
+            # The target busted or the round ended while the deferred action
+            # cards waited: they were already drawn from the deck, so return
+            # them to the discard pile instead of losing them. The normal path
+            # discards them inside _create_pending exactly once.
+            state["discard"].extend(deferred)
         if state["players"][target]["status"] != "active" and target == state["turn"]:
             _advance_turn(state, target)
     elif kind == "give":
@@ -430,12 +436,19 @@ def start_round(state: State, rng: Any, *, resume: bool = False) -> State:
     """
     new = copy.deepcopy(state)
     count = len(new["players"])
-    order = [(new["turn"] + step) % count for step in range(count)]
+    # The order is anchored to the seat that opened the deal. Actions during the
+    # deal can move ``turn`` (a self-freeze passes it on), so recomputing the
+    # order from the current turn on resume would skip or repeat seats.
+    if not resume:
+        new["deal_starter"] = new["turn"]
+    starter = new.get("deal_starter", new["turn"])
+    order = [(starter + step) % count for step in range(count)]
     start = new.get("deal_index", 0) if resume else 0
     for index in range(start, count):
         seat = order[index]
         if new["round_over"] or new["winner"] is not None:
             new.pop("deal_index", None)
+            new.pop("deal_starter", None)
             return new
         if new["players"][seat]["status"] != "active":
             continue
@@ -450,6 +463,7 @@ def start_round(state: State, rng: Any, *, resume: bool = False) -> State:
         new["deal_index"] = count  # only the pending choice remains
         return new
     new.pop("deal_index", None)
+    new.pop("deal_starter", None)
     _ensure_round_state(new)
     return new
 
@@ -502,6 +516,7 @@ def public_view(state: State) -> State:
     view = copy.deepcopy(state)
     view.pop("deck", None)
     view.pop("deal_index", None)  # internal deal-resume cursor
+    view.pop("deal_starter", None)  # internal fixed deal order anchor
     view["deck_count"] = len(state["deck"])
     for seat, player in enumerate(view["players"]):
         player["score"] = _current_score(state, seat)

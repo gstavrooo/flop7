@@ -35,6 +35,10 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
+      - name: Resolve expected revision
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -43,6 +47,7 @@ jobs:
       - name: Pull the exact ref on alwaysdata and install hashed dependencies
         env:
           ALWAYS_DATA_SSH_KEY: ${{ secrets.ALWAYS_DATA_SSH_KEY }}
+          ALWAYS_DATA_KNOWN_HOSTS: ${{ secrets.ALWAYS_DATA_KNOWN_HOSTS }}
           DEPLOY_REF: ${{ inputs.ref || github.sha }}
         run: |
           set -eu
@@ -50,11 +55,17 @@ jobs:
             [A-Za-z0-9._/-]*) ;;
             *) echo "invalid ref: $DEPLOY_REF" >&2; exit 1 ;;
           esac
+          if [ -z "$ALWAYS_DATA_KNOWN_HOSTS" ]; then
+            echo "ALWAYS_DATA_KNOWN_HOSTS is not configured; refusing to trust a live scan" >&2
+            exit 1
+          fi
           install -m 700 -d "$HOME/.ssh"
           printf '%s\n' "$ALWAYS_DATA_SSH_KEY" > "$HOME/.ssh/id_ed25519"
           chmod 600 "$HOME/.ssh/id_ed25519"
-          ssh-keyscan -H ssh-gstavrooo.alwaysdata.net >> "$HOME/.ssh/known_hosts"
-          ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$HOME/.ssh/id_ed25519" \
+          printf '%s\n' "$ALWAYS_DATA_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -i "$HOME/.ssh/id_ed25519" \
             gstavrooo@ssh-gstavrooo.alwaysdata.net \
             "cd ~/flop7 && git fetch origin '$DEPLOY_REF' && git checkout --detach FETCH_HEAD && .venv/bin/python -m pip install --require-hashes -r requirements.txt"
 
@@ -63,6 +74,7 @@ jobs:
         env:
           ALWAYS_DATA_API_KEY: ${{ secrets.ALWAYS_DATA_API_KEY }}
           ALWAYS_DATA_ACCOUNT: ${{ vars.ALWAYS_DATA_ACCOUNT }}
+          EXPECTED_REVISION: ${{ steps.revision.outputs.sha }}
         run: python scripts/alwaysdata_deploy.py
 
       - name: Smoke the public URL

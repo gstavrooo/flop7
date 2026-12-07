@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import random
+import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -39,6 +40,7 @@ from app.security import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 BOT_DELAY_SECONDS = 1.5
 SSE_POLL_SECONDS = 1.0
 MAX_SSE_SECONDS = 55
@@ -67,11 +69,37 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def resolve_revision() -> str | None:
+    """The deployed commit, read once at startup instead of on every request.
+
+    ``APP_REVISION`` wins for containers without a checkout; otherwise the
+    process reads its own checkout a single time when the app is created.
+    """
+    override = os.environ.get("APP_REVISION")
+    if override:
+        return override
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    revision = result.stdout.strip()
+    return revision if result.returncode == 0 and revision else None
+
+
 def client_key(request: Request) -> str:
-    """The visitor's IP; uvicorn's proxy headers keep this from being the proxy itself."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()
+    """The visitor's peer address as resolved by the server.
+
+    Uvicorn replaces the peer with ``X-Forwarded-For`` only when the direct
+    peer is listed in ``--forwarded-allow-ips``. The app never parses proxy
+    headers itself, so a spoofed header from an untrusted client cannot pick
+    the rate-limit bucket.
+    """
     return request.client.host if request.client else "unknown"
 
 
@@ -89,9 +117,11 @@ def create_app(
     rng: Any | None = None,
     migrate_on_start: bool | None = None,
     rate_limiter: RateLimiter | None = None,
+    revision: str | None = None,
 ) -> FastAPI:
     """Application factory; tests inject a temporary database and a deterministic rng."""
     url = database_url or get_database_url()
+    app_revision = resolve_revision() if revision is None else revision
     should_migrate = (
         (os.environ.get("MIGRATE_ON_START") == "1") if migrate_on_start is None else migrate_on_start
     )
@@ -244,8 +274,8 @@ def create_app(
         return commit_move(game_id, body.version, body.seat, action, target, new_state)
 
     @app.get("/api/health")
-    def health() -> dict[str, bool]:
-        return {"ok": True}
+    def health() -> dict[str, Any]:
+        return {"ok": True, "revision": app_revision}
 
     @app.post("/api/games", status_code=201)
     def create_game(body: CreateGameBody) -> dict[str, Any]:
@@ -342,21 +372,28 @@ def create_app(
         async def stream():
             last_version = None
             deadline = time.monotonic() + seconds
+
+            def poll():
+                # Runs in a worker thread: SQLite and the bot engine are
+                # synchronous and must not stall the event loop. Connection
+                # lifetimes stay inside this function.
+                drive_bot(game_id)
+                with db_engine.connect() as connection:
+                    row = load_row(connection, game_id)
+                if row is None:
+                    return None
+                return row.version, _state_view(json.loads(row.state), game_id, row.version)
+
             try:
                 yield "retry: 1000\n\n"
                 while True:
-                    drive_bot(game_id)
-                    with db_engine.connect() as connection:
-                        row = load_row(connection, game_id)
-                    if row is None:
+                    result = await asyncio.to_thread(poll)
+                    if result is None:
                         break
-                    if row.version != last_version:
-                        last_version = row.version
-                        yield (
-                            "data: "
-                            + json.dumps(_state_view(json.loads(row.state), game_id, row.version))
-                            + "\n\n"
-                        )
+                    version, view = result
+                    if version != last_version:
+                        last_version = version
+                        yield "data: " + json.dumps(view) + "\n\n"
                     if time.monotonic() >= deadline:
                         break
                     # tech-debt: one poll per viewer per second; move to a DB-notify

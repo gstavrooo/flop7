@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, update
@@ -414,6 +416,48 @@ def test_sse_emits_retry_then_one_data_line_per_version(env):
     assert client.get("/api/games/unknown/events?seconds=0").status_code == 404
 
 
+def test_sse_poll_does_not_block_an_unrelated_request(env):
+    """A slow synchronous poll runs in a worker thread, not on the event loop."""
+    client, _url = env
+    game_id = create(client)["id"]
+    engine = client.app.state.db_engine
+    original_connect = engine.connect
+    calls = {"count": 0}
+
+    def slow_connect(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] > 1:  # the endpoint's existence check stays fast
+            time.sleep(1.0)
+        return original_connect(*args, **kwargs)
+
+    engine.connect = slow_connect
+
+    async def scenario() -> float:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+
+            async def read_sse() -> None:
+                response = await async_client.get(f"/api/games/{game_id}/events?seconds=1")
+                assert response.status_code == 200
+
+            async def time_health() -> float:
+                started = time.monotonic()
+                await asyncio.sleep(0.1)  # let the stream enter its first slow poll
+                response = await async_client.get("/api/health")
+                assert response.status_code == 200
+                return time.monotonic() - started
+
+            _, latency = await asyncio.gather(read_sse(), time_health())
+            return latency
+
+    try:
+        latency = asyncio.run(scenario())
+    finally:
+        engine.connect = original_connect
+    assert calls["count"] >= 2
+    assert latency < 0.5, f"the SSE poll blocked an unrelated request for {latency:.2f}s"
+
+
 @pytest.mark.parametrize(("name", "expected"), SECURITY_HEADERS.items())
 def test_security_headers_on_every_response_kind(env, name, expected):
     client, view = env[0], create(env[0])
@@ -447,3 +491,14 @@ def test_tokens_never_appear_in_logs_or_later_responses(env, caplog):
     )
     assert token not in caplog.text
     assert token not in json.dumps(client.get(f"/api/games/{game_id}").json())
+
+
+def test_health_revision_is_captured_at_startup(tmp_path, monkeypatch):
+    """The health revision comes from startup, not from the mutable environment per request."""
+    url = f"sqlite:///{tmp_path / 'flop7.db'}"
+    apply_migrations(url)
+    monkeypatch.setenv("APP_REVISION", "startup-sha")
+    app = create_app(database_url=url, rng=FixedRng())
+    monkeypatch.setenv("APP_REVISION", "later-sha")
+    with TestClient(app) as client:
+        assert client.get("/api/health").json() == {"ok": True, "revision": "startup-sha"}

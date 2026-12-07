@@ -43,6 +43,7 @@
   let inviteSeats = [];
   let stream = null;
   let reconnectTimer = null;
+  let chipTimer = null;
   let toastTimer = null;
   let inviteFeedbackTimer = null;
   let lastEventId = 0;
@@ -327,8 +328,17 @@
 
   // ---- view / events ----
   function applyView(view) {
+    if (!view || typeof view !== "object") return false;
+    // A response can arrive after the player switched or left: never let an
+    // old game replace the current one. Versions only order snapshots of the
+    // same game; a new game starts at 0 and is still accepted.
+    if (view.id !== gameId) return false;
+    if (game && game.id === view.id && typeof view.version === "number" &&
+        typeof game.version === "number" && view.version < game.version) {
+      return false;
+    }
     const first = game === null;
-    if (first || view.id !== gameId) {
+    if (first) {
       lastSeatCards = null;
       cardDealAt = {};
       newCardUntil = {};
@@ -343,6 +353,7 @@
     if (first && view.events && view.events.length) lastEventId = maxId(view.events);
     else playNewEvents(view.events || []);
     render();
+    return true;
   }
 
   function playNewEvents(events) {
@@ -775,15 +786,21 @@
     const options = {
       method: "POST",
       headers: { "X-Seat-Token": tokens[seat] || "" },
-      body: JSON.stringify(body),
-      retry: function () { return doMove(action, target); }
+      body: JSON.stringify(body)
     };
     try {
       const view = await api("/api/games/" + encodeURIComponent(gameId) + "/" + action, options);
       applyView(view);
     } catch (err) {
-      toast(translateError(err.detail), err.retry);
-      if (err.status === 409) await reloadGame();
+      if (err.status === 0 || err.status >= 500) {
+        // The move may have committed even though the response was lost.
+        // Never retry it blindly: reload and let the player choose again.
+        toast(t("error.moveUncertain"));
+        await reloadGame();
+      } else {
+        toast(translateError(err.detail));
+        if (err.status === 409) await reloadGame();
+      }
     } finally {
       busy = false;
       render();
@@ -1045,41 +1062,50 @@
   function closeStream() {
     if (stream) { try { stream.close(); } catch (_error) { /* ignore */ } stream = null; }
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (chipTimer) { clearTimeout(chipTimer); chipTimer = null; }
     els.chip.hidden = true;
   }
 
   function connected() {
-    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (chipTimer) { clearTimeout(chipTimer); chipTimer = null; }
     els.chip.hidden = true;
   }
 
   function disconnected() {
-    if (reconnectTimer) return;
-    reconnectTimer = setTimeout(function () {
+    if (chipTimer) return;
+    chipTimer = setTimeout(function () {
       els.chip.hidden = false;
-      reconnectTimer = null;
+      chipTimer = null;
     }, 4000);
   }
 
   function connectStream() {
     closeStream();
     if (!gameId) return;
-    stream = new EventSource("/api/games/" + encodeURIComponent(gameId) + "/events");
-    stream.onopen = connected;
-    stream.onmessage = function (event) {
+    const id = gameId;
+    const source = new EventSource("/api/games/" + encodeURIComponent(id) + "/events");
+    stream = source;
+    source.onopen = connected;
+    source.onmessage = function (event) {
+      if (stream !== source) return; // a stream from a game the player left
       connected();
       let view;
       try { view = JSON.parse(event.data); } catch (_error) { return; }
       applyView(view);
     };
-    stream.onerror = function () {
+    source.onerror = function () {
+      if (stream !== source) return;
       disconnected();
-      if (stream && stream.readyState === EventSource.CLOSED) {
-        const id = gameId;
-        setTimeout(function () {
-          if (gameId === id && game && !stream) connectStream();
-        }, 4000);
-      }
+      // Temporary drops stay with EventSource's own retry. A CLOSED stream
+      // never reconnects by itself, so clear it and schedule exactly one retry.
+      if (source.readyState !== EventSource.CLOSED) return;
+      stream = null;
+      try { source.close(); } catch (_error) { /* ignore */ }
+      if (reconnectTimer) return;
+      reconnectTimer = setTimeout(function () {
+        reconnectTimer = null;
+        if (gameId === id && game) connectStream();
+      }, 4000);
     };
   }
 

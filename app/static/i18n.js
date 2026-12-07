@@ -137,6 +137,7 @@
 
     "leave.confirm": "Leave this unfinished game?",
     "error.network": "Cannot reach the server.",
+    "error.moveUncertain": "The move may have gone through. The board was refreshed; choose again.",
     "error.gameOver": "game is over",
     "error.startNextRound": "start the next round first",
     "error.roundRunning": "round is still running",
@@ -288,6 +289,7 @@
 
     "leave.confirm": "Dieses unfertige Spiel verlassen?",
     "error.network": "Server nicht erreichbar.",
+    "error.moveUncertain": "Der Zug kann angekommen sein. Das Spiel wurde neu geladen — bitte erneut wählen.",
     "error.gameOver": "das Spiel ist vorbei",
     "error.startNextRound": "zuerst die nächste Runde starten",
     "error.roundRunning": "die Runde läuft noch",

@@ -1,8 +1,8 @@
 """In-process rate limiting for the public API (stdlib only, one uvicorn worker).
 
 Two independent guards: a per-key hit budget (game creation) and a per-key
-concurrency budget (SSE streams). Keys are client IPs; alwaysdata's proxy headers
-make the real visitor visible to the app (see ``app.main.client_key``).
+concurrency budget (SSE streams). Keys are the resolved client IPs: uvicorn
+applies proxy headers only for trusted peers (see ``app.main.client_key``).
 """
 
 from __future__ import annotations

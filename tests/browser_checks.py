@@ -678,6 +678,113 @@ def test_connection_lost_chip_after_delay(r: Runner) -> None:
         assert "connection" in chip.inner_text().lower()
 
 
+def test_closed_event_stream_reconnects(r: Runner) -> None:
+    """A permanently closed stream is cleared and retried for the same game."""
+    view = r.create(("Ann", "Bob"))
+    calls = {"count": 0}
+
+    def closed(route: Any) -> None:
+        calls["count"] += 1
+        route.fulfill(status=404, body="gone")
+
+    with r.page() as page:
+        page.route("**/events*", closed)
+        r.join(page, view, 0)
+        deadline = time.monotonic() + 10
+        while calls["count"] < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(200)
+        assert calls["count"] >= 2, "a permanently closed stream was never retried"
+
+
+def test_retry_timer_cannot_reopen_a_left_game(r: Runner) -> None:
+    """Leaving the game cancels the pending reconnect for its closed stream."""
+    view = r.create(("Ann", "Bob"))
+    calls = {"count": 0}
+
+    def closed(route: Any) -> None:
+        calls["count"] += 1
+        route.fulfill(status=404, body="gone")
+
+    with r.page() as page:
+        page.route("**/events*", closed)
+        page.on("dialog", lambda dialog: dialog.accept())
+        r.join(page, view, 0)
+        deadline = time.monotonic() + 10
+        while calls["count"] < 1 and time.monotonic() < deadline:
+            page.wait_for_timeout(200)
+        assert calls["count"] >= 1
+        page.wait_for_timeout(300)  # let onerror schedule the retry
+        page.locator("#btn-new-game").click()
+        page.wait_for_selector("#setup-screen:not([hidden])")
+        settled = calls["count"]
+        page.wait_for_timeout(5000)
+        assert calls["count"] == settled, "a stale retry reopened the stream"
+
+
+def test_stale_stream_snapshot_does_not_roll_back(r: Runner) -> None:
+    """A late lower version is ignored; switching games still accepts version 0."""
+    view = r.create(("Ann", "Bob"))
+    latest = r.get(view["id"])
+    latest["version"] = 12
+    latest["players"][0]["name"] = "Version 12"
+    older = json.loads(json.dumps(latest))
+    older["version"] = 11
+    older["players"][0]["name"] = "Version 11"
+    body = "".join("data: " + json.dumps(snapshot) + "\n\n" for snapshot in (latest, older))
+    calls = {"count": 0}
+
+    def snapshots(route: Any) -> None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            route.fulfill(status=200, headers={"Content-Type": "text/event-stream"}, body=body)
+        else:
+            route.abort()
+
+    with r.page() as page:
+        page.route("**/events*", snapshots)
+        r.join(page, view, 0)
+        page.wait_for_function(
+            "() => document.querySelector('.player-card .player-name').textContent.includes('Version 12')"
+        )
+        page.wait_for_timeout(500)
+        assert "Version 11" not in page.locator("#players").inner_text()
+
+        page.unroute("**/events*")
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.locator("#btn-new-game").click()
+        page.wait_for_selector("#setup-screen:not([hidden])")
+        page.locator("#names").fill("Cara, Dan")
+        page.locator("#btn-start").click()
+        page.wait_for_selector("#table-screen:not([hidden])")
+        assert "Version 12" not in page.locator("#players").inner_text()
+
+
+def test_lost_move_response_reloads_without_resubmitting(r: Runner) -> None:
+    """A committed move with a lost response is recovered, never retried blindly."""
+    view = r.create(("Ann", "Bob"))
+    state = r.clean(view["id"])
+    state["deck"] = [7, 8]
+    r.store(view["id"], state)
+    calls = {"count": 0}
+
+    def lost_response(route: Any) -> None:
+        calls["count"] += 1
+        route.fetch()  # the server commits the move ...
+        route.abort()  # ... but the browser never sees the response
+
+    with r.page() as page:
+        page.route("**/hit", lost_response)
+        r.join(page, view, 0)
+        page.wait_for_selector('[data-action="hit"]')
+        page.locator('[data-action="hit"]').click()
+        page.wait_for_selector("#toast:not([hidden])", timeout=10000)
+        assert page.locator("#toast-retry").is_hidden(), "a move POST must not offer a retry"
+        page.wait_for_function("() => document.querySelectorAll('.player-card .card').length === 1")
+        assert page.locator("#dock-deck").inner_text().strip() == "Deck: 1"
+        page.wait_for_timeout(1000)
+        assert calls["count"] == 1, "the move was submitted twice without a new player action"
+
+
 def test_cold_start_wake_banner_on_delayed_create(r: Runner) -> None:
     """A sleeping host shows a translated wake hint while the first request is stalled."""
     with r.page() as page:

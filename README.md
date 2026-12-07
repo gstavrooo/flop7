@@ -176,7 +176,8 @@ gh workflow run deploy-alwaysdata.yml -R gstavrooo/flop7 -f ref=main   # optiona
 The job checks out that ref, pulls it on the host over SSH, reinstalls the hashed runtime
 dependencies, restarts the site via `scripts/alwaysdata_deploy.py` (alwaysdata API: find the site by
 address, `POST /site/<id>/restart/`, poll `/api/health`), then runs `scripts/smoke.sh` against the
-public URL. Secrets: `ALWAYS_DATA_API_KEY`, `ALWAYS_DATA_SSH_KEY`; variable `ALWAYS_DATA_ACCOUNT`.
+public URL. Secrets: `ALWAYS_DATA_API_KEY`, `ALWAYS_DATA_SSH_KEY`, `ALWAYS_DATA_KNOWN_HOSTS`
+(the verified host key, never discovered with `ssh-keyscan`); variable `ALWAYS_DATA_ACCOUNT`.
 The repo has a read-only GitHub deploy key for remote pulls; the CI SSH key is stored as a secret.
 
 ### Render (paused, setup retained)
@@ -195,12 +196,19 @@ One-time prerequisites for the current host:
 1. An alwaysdata account on the free Public Cloud plan (1 GB disk, 256 MB RAM, non-commercial use,
    only the account's own `*.alwaysdata.net` address — no custom domain and no Docker).
 2. SSH access with a key, a read-only GitHub deploy key on the private repo for `git pull`, and a
-   second SSH key for GitHub Actions stored as `ALWAYS_DATA_SSH_KEY`.
+   second SSH key for GitHub Actions stored as `ALWAYS_DATA_SSH_KEY`. The alwaysdata SSH host key
+   is verified once through a trusted channel and stored as `ALWAYS_DATA_KNOWN_HOSTS`; the
+   workflow fails closed instead of scanning it at deploy time.
 3. An alwaysdata API token (requires 2FA) stored as `ALWAYS_DATA_API_KEY`; the account name is the
    variable `ALWAYS_DATA_ACCOUNT`.
 4. The site itself is created once in the admin as type *User program* (the command runs uvicorn
    from `.venv/bin/python` on `$IP`/`$PORT`), working directory `flop7`, `MIGRATE_ON_START=1`, HTTPS
    forced and idle time `0`.
+5. Uvicorn must trust proxy headers from the alwaysdata proxy only:
+   `--proxy-headers --forwarded-allow-ips=<proxy address>`. The app rates visitors by the resolved
+   peer (`request.client.host`) and never parses `X-Forwarded-For` itself; without the trusted
+   proxy setting every visitor shares one rate-limit bucket. The proxy address is site
+   configuration, not part of this repo, and must be confirmed by the operator.
 
 ## Runbook
 
@@ -218,6 +226,20 @@ gitleaks detect --source=. --config=gitleaks.toml --no-banner   # full history (
   the alwaysdata DB; delete `~/flop7/data/flop7.db` deliberately if a reset is wanted.
 - Rotate `ALWAYS_DATA_API_KEY` or `ALWAYS_DATA_SSH_KEY` in GitHub secrets if a credential leaks.
 - The idle-time setting and the site/venv/DB live on the host, not in this repo.
+
+### Abandoned games
+
+Nothing is deleted automatically. Agree on a retention period first, inspect it as a dry run,
+then keep a backup before applying:
+
+```sh
+.venv/bin/python scripts/prune_games.py --days 30
+.venv/bin/python scripts/prune_games.py --days 30 --apply --backup /tmp/flop7-before.db
+```
+
+A game survives while either its creation or its newest move is inside the window, and the
+script removes dependent seat and move rows only for eligible games. A game that is only being
+watched, with no moves, still looks inactive: use a generous period and read the dry-run list.
 
 ## Security model
 

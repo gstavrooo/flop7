@@ -68,10 +68,13 @@ def _now() -> datetime:
 
 
 def client_key(request: Request) -> str:
-    """The visitor's IP; uvicorn's proxy headers keep this from being the proxy itself."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()
+    """The visitor's peer address as resolved by the server.
+
+    Uvicorn replaces the peer with ``X-Forwarded-For`` only when the direct
+    peer is listed in ``--forwarded-allow-ips``. The app never parses proxy
+    headers itself, so a spoofed header from an untrusted client cannot pick
+    the rate-limit bucket.
+    """
     return request.client.host if request.client else "unknown"
 
 

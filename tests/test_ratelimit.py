@@ -67,6 +67,16 @@ def test_game_creation_returns_429_with_retry_after(limited_client: TestClient) 
     assert limited_client.get("/api/health").json() == {"ok": True}
 
 
+def test_forwarded_for_cannot_pick_the_rate_limit_key(limited_client: TestClient) -> None:
+    """Only the resolved peer counts; a client-supplied proxy header is ignored."""
+    body = {"players": ["A", "B"]}
+    for spoof in ("198.51.100.1", "198.51.100.2"):
+        response = limited_client.post("/api/games", json=body, headers={"X-Forwarded-For": spoof})
+        assert response.status_code == 201
+    blocked = limited_client.post("/api/games", json=body, headers={"X-Forwarded-For": "198.51.100.3"})
+    assert blocked.status_code == 429
+
+
 def test_zero_limits_disable_the_guards(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("RATE_CREATE_PER_MIN", "0")
     monkeypatch.setenv("RATE_SSE_MAX_PER_IP", "0")

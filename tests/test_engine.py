@@ -261,6 +261,7 @@ def test_flip3_action_cards_queued_and_played_by_target():
     assert new["players"][1]["numbers"] == [3, 9]
     assert new["players"][1]["second"] is True
     assert new["pending"] == []
+    assert new["discard"].count("second") == 1  # discarded once when it resolves
 
 
 def test_flip3_queued_action_lost_on_bust():
@@ -269,6 +270,8 @@ def test_flip3_queued_action_lost_on_bust():
     new = engine.target(pending, 0, 1, RNG)
     assert new["players"][1]["status"] == "bust"
     assert new["players"][1]["second"] is False
+    assert new["pending"] == []
+    assert new["discard"].count("second") == 1  # deferred card still reaches the discard
 
 
 def test_flip3_queued_action_lost_on_round_end():
@@ -280,6 +283,7 @@ def test_flip3_queued_action_lost_on_round_end():
     assert new["round_over"] is True
     assert new["players"][1]["second"] is False
     assert new["pending"] == []
+    assert new["discard"].count("second") == 1  # deferred card still reaches the discard
 
 
 def test_flip3_self_when_only_active_player():

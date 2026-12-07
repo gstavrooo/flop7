@@ -201,6 +201,11 @@ One-time prerequisites for the current host:
 4. The site itself is created once in the admin as type *User program* (the command runs uvicorn
    from `.venv/bin/python` on `$IP`/`$PORT`), working directory `flop7`, `MIGRATE_ON_START=1`, HTTPS
    forced and idle time `0`.
+5. Uvicorn must trust proxy headers from the alwaysdata proxy only:
+   `--proxy-headers --forwarded-allow-ips=<proxy address>`. The app rates visitors by the resolved
+   peer (`request.client.host`) and never parses `X-Forwarded-For` itself; without the trusted
+   proxy setting every visitor shares one rate-limit bucket. The proxy address is site
+   configuration, not part of this repo, and must be confirmed by the operator.
 
 ## Runbook
 

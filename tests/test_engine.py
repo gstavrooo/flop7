@@ -524,6 +524,29 @@ def test_opening_deal_pauses_for_a_choice_and_resumes_on_target():
     assert "deal_index" not in resumed and len(resumed["deck"]) == 2
 
 
+def test_opening_deal_keeps_its_order_after_a_self_freeze():
+    state = make_state(names=("A", "B", "C"), deck=["freeze", 3, 4])
+    paused = engine.start_round(state, RNG)
+    assert paused["pending"][0]["kind"] == "freeze" and paused["deal_index"] == 1
+    resumed = engine.target(paused, 0, 0, RNG)  # A freezes themselves
+    assert resumed["players"][0]["status"] == "stayed"
+    assert resumed["players"][1]["numbers"] == [3]  # B was next in the original order
+    assert resumed["players"][2]["numbers"] == [4]
+    assert "deal_index" not in resumed and "deal_starter" not in resumed
+
+
+def test_opening_deal_keeps_its_order_for_a_rotated_starter():
+    state = make_state(names=("A", "B", "C"), deck=["freeze", 3, 4])
+    state["turn"] = 2
+    paused = engine.start_round(state, RNG)  # C starts the deal
+    assert paused["pending"][0]["by"] == 2 and paused["deal_index"] == 1
+    resumed = engine.target(paused, 2, 2, RNG)  # C freezes themselves
+    assert resumed["players"][2]["status"] == "stayed"
+    assert resumed["players"][0]["numbers"] == [3]  # A follows C in the original order
+    assert resumed["players"][1]["numbers"] == [4]
+    assert "deal_index" not in resumed and "deal_starter" not in resumed
+
+
 def test_self_targeting_is_allowed_with_other_active_players():
     freeze = engine.hit(make_state(deck=["freeze"]), 0, RNG)
     assert 0 in engine.public_view(freeze)["targets"]

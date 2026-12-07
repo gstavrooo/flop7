@@ -328,8 +328,17 @@
 
   // ---- view / events ----
   function applyView(view) {
+    if (!view || typeof view !== "object") return false;
+    // A response can arrive after the player switched or left: never let an
+    // old game replace the current one. Versions only order snapshots of the
+    // same game; a new game starts at 0 and is still accepted.
+    if (view.id !== gameId) return false;
+    if (game && game.id === view.id && typeof view.version === "number" &&
+        typeof game.version === "number" && view.version < game.version) {
+      return false;
+    }
     const first = game === null;
-    if (first || view.id !== gameId) {
+    if (first) {
       lastSeatCards = null;
       cardDealAt = {};
       newCardUntil = {};
@@ -344,6 +353,7 @@
     if (first && view.events && view.events.length) lastEventId = maxId(view.events);
     else playNewEvents(view.events || []);
     render();
+    return true;
   }
 
   function playNewEvents(events) {

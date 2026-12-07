@@ -786,15 +786,21 @@
     const options = {
       method: "POST",
       headers: { "X-Seat-Token": tokens[seat] || "" },
-      body: JSON.stringify(body),
-      retry: function () { return doMove(action, target); }
+      body: JSON.stringify(body)
     };
     try {
       const view = await api("/api/games/" + encodeURIComponent(gameId) + "/" + action, options);
       applyView(view);
     } catch (err) {
-      toast(translateError(err.detail), err.retry);
-      if (err.status === 409) await reloadGame();
+      if (err.status === 0 || err.status >= 500) {
+        // The move may have committed even though the response was lost.
+        // Never retry it blindly: reload and let the player choose again.
+        toast(t("error.moveUncertain"));
+        await reloadGame();
+      } else {
+        toast(translateError(err.detail));
+        if (err.status === 409) await reloadGame();
+      }
     } finally {
       busy = false;
       render();

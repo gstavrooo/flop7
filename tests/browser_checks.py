@@ -759,6 +759,32 @@ def test_stale_stream_snapshot_does_not_roll_back(r: Runner) -> None:
         assert "Version 12" not in page.locator("#players").inner_text()
 
 
+def test_lost_move_response_reloads_without_resubmitting(r: Runner) -> None:
+    """A committed move with a lost response is recovered, never retried blindly."""
+    view = r.create(("Ann", "Bob"))
+    state = r.clean(view["id"])
+    state["deck"] = [7, 8]
+    r.store(view["id"], state)
+    calls = {"count": 0}
+
+    def lost_response(route: Any) -> None:
+        calls["count"] += 1
+        route.fetch()  # the server commits the move ...
+        route.abort()  # ... but the browser never sees the response
+
+    with r.page() as page:
+        page.route("**/hit", lost_response)
+        r.join(page, view, 0)
+        page.wait_for_selector('[data-action="hit"]')
+        page.locator('[data-action="hit"]').click()
+        page.wait_for_selector("#toast:not([hidden])", timeout=10000)
+        assert page.locator("#toast-retry").is_hidden(), "a move POST must not offer a retry"
+        page.wait_for_function("() => document.querySelectorAll('.player-card .card').length === 1")
+        assert page.locator("#dock-deck").inner_text().strip() == "Deck: 1"
+        page.wait_for_timeout(1000)
+        assert calls["count"] == 1, "the move was submitted twice without a new player action"
+
+
 def test_cold_start_wake_banner_on_delayed_create(r: Runner) -> None:
     """A sleeping host shows a translated wake hint while the first request is stalled."""
     with r.page() as page:

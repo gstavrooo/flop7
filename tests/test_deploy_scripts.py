@@ -276,6 +276,15 @@ def test_alwaysdata_workflow_follows_main_automatically() -> None:
     assert "ALWAYS_DATA_API_KEY" in workflow
 
 
+def test_alwaysdata_workflow_pins_the_ssh_host_key() -> None:
+    """The deploy must never learn the host key from the network it is trusting."""
+    workflow = (SCRIPTS.parent / ".github/workflows/deploy-alwaysdata.yml").read_text(encoding="utf-8")
+    assert "ssh-keyscan" not in workflow
+    assert "StrictHostKeyChecking=yes" in workflow
+    assert "ALWAYS_DATA_KNOWN_HOSTS" in workflow
+    assert "refusing to trust a live scan" in workflow
+
+
 def test_render_deploy_steps_are_paused_but_kept() -> None:
     """Render deployment is paused without deleting its setup."""
     workflow = (SCRIPTS.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8")

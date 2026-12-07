@@ -176,7 +176,8 @@ gh workflow run deploy-alwaysdata.yml -R gstavrooo/flop7 -f ref=main   # optiona
 The job checks out that ref, pulls it on the host over SSH, reinstalls the hashed runtime
 dependencies, restarts the site via `scripts/alwaysdata_deploy.py` (alwaysdata API: find the site by
 address, `POST /site/<id>/restart/`, poll `/api/health`), then runs `scripts/smoke.sh` against the
-public URL. Secrets: `ALWAYS_DATA_API_KEY`, `ALWAYS_DATA_SSH_KEY`; variable `ALWAYS_DATA_ACCOUNT`.
+public URL. Secrets: `ALWAYS_DATA_API_KEY`, `ALWAYS_DATA_SSH_KEY`, `ALWAYS_DATA_KNOWN_HOSTS`
+(the verified host key, never discovered with `ssh-keyscan`); variable `ALWAYS_DATA_ACCOUNT`.
 The repo has a read-only GitHub deploy key for remote pulls; the CI SSH key is stored as a secret.
 
 ### Render (paused, setup retained)
@@ -195,7 +196,9 @@ One-time prerequisites for the current host:
 1. An alwaysdata account on the free Public Cloud plan (1 GB disk, 256 MB RAM, non-commercial use,
    only the account's own `*.alwaysdata.net` address — no custom domain and no Docker).
 2. SSH access with a key, a read-only GitHub deploy key on the private repo for `git pull`, and a
-   second SSH key for GitHub Actions stored as `ALWAYS_DATA_SSH_KEY`.
+   second SSH key for GitHub Actions stored as `ALWAYS_DATA_SSH_KEY`. The alwaysdata SSH host key
+   is verified once through a trusted channel and stored as `ALWAYS_DATA_KNOWN_HOSTS`; the
+   workflow fails closed instead of scanning it at deploy time.
 3. An alwaysdata API token (requires 2FA) stored as `ALWAYS_DATA_API_KEY`; the account name is the
    variable `ALWAYS_DATA_ACCOUNT`.
 4. The site itself is created once in the admin as type *User program* (the command runs uvicorn

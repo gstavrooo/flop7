@@ -721,6 +721,44 @@ def test_retry_timer_cannot_reopen_a_left_game(r: Runner) -> None:
         assert calls["count"] == settled, "a stale retry reopened the stream"
 
 
+def test_stale_stream_snapshot_does_not_roll_back(r: Runner) -> None:
+    """A late lower version is ignored; switching games still accepts version 0."""
+    view = r.create(("Ann", "Bob"))
+    latest = r.get(view["id"])
+    latest["version"] = 12
+    latest["players"][0]["name"] = "Version 12"
+    older = json.loads(json.dumps(latest))
+    older["version"] = 11
+    older["players"][0]["name"] = "Version 11"
+    body = "".join("data: " + json.dumps(snapshot) + "\n\n" for snapshot in (latest, older))
+    calls = {"count": 0}
+
+    def snapshots(route: Any) -> None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            route.fulfill(status=200, headers={"Content-Type": "text/event-stream"}, body=body)
+        else:
+            route.abort()
+
+    with r.page() as page:
+        page.route("**/events*", snapshots)
+        r.join(page, view, 0)
+        page.wait_for_function(
+            "() => document.querySelector('.player-card .player-name').textContent.includes('Version 12')"
+        )
+        page.wait_for_timeout(500)
+        assert "Version 11" not in page.locator("#players").inner_text()
+
+        page.unroute("**/events*")
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.locator("#btn-new-game").click()
+        page.wait_for_selector("#setup-screen:not([hidden])")
+        page.locator("#names").fill("Cara, Dan")
+        page.locator("#btn-start").click()
+        page.wait_for_selector("#table-screen:not([hidden])")
+        assert "Version 12" not in page.locator("#players").inner_text()
+
+
 def test_cold_start_wake_banner_on_delayed_create(r: Runner) -> None:
     """A sleeping host shows a translated wake hint while the first request is stalled."""
     with r.page() as page:

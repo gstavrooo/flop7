@@ -293,6 +293,12 @@ def _apply_pending(state: State, pending: dict[str, Any], rng: Any) -> None:
         if state["players"][target]["status"] == "active" and not state["round_over"]:
             for card in deferred:
                 _create_pending(state, target, card, "flip3")
+        else:
+            # The target busted or the round ended while the deferred action
+            # cards waited: they were already drawn from the deck, so return
+            # them to the discard pile instead of losing them. The normal path
+            # discards them inside _create_pending exactly once.
+            state["discard"].extend(deferred)
         if state["players"][target]["status"] != "active" and target == state["turn"]:
             _advance_turn(state, target)
     elif kind == "give":

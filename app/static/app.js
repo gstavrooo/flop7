@@ -43,6 +43,7 @@
   let inviteSeats = [];
   let stream = null;
   let reconnectTimer = null;
+  let chipTimer = null;
   let toastTimer = null;
   let inviteFeedbackTimer = null;
   let lastEventId = 0;
@@ -1045,41 +1046,50 @@
   function closeStream() {
     if (stream) { try { stream.close(); } catch (_error) { /* ignore */ } stream = null; }
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (chipTimer) { clearTimeout(chipTimer); chipTimer = null; }
     els.chip.hidden = true;
   }
 
   function connected() {
-    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (chipTimer) { clearTimeout(chipTimer); chipTimer = null; }
     els.chip.hidden = true;
   }
 
   function disconnected() {
-    if (reconnectTimer) return;
-    reconnectTimer = setTimeout(function () {
+    if (chipTimer) return;
+    chipTimer = setTimeout(function () {
       els.chip.hidden = false;
-      reconnectTimer = null;
+      chipTimer = null;
     }, 4000);
   }
 
   function connectStream() {
     closeStream();
     if (!gameId) return;
-    stream = new EventSource("/api/games/" + encodeURIComponent(gameId) + "/events");
-    stream.onopen = connected;
-    stream.onmessage = function (event) {
+    const id = gameId;
+    const source = new EventSource("/api/games/" + encodeURIComponent(id) + "/events");
+    stream = source;
+    source.onopen = connected;
+    source.onmessage = function (event) {
+      if (stream !== source) return; // a stream from a game the player left
       connected();
       let view;
       try { view = JSON.parse(event.data); } catch (_error) { return; }
       applyView(view);
     };
-    stream.onerror = function () {
+    source.onerror = function () {
+      if (stream !== source) return;
       disconnected();
-      if (stream && stream.readyState === EventSource.CLOSED) {
-        const id = gameId;
-        setTimeout(function () {
-          if (gameId === id && game && !stream) connectStream();
-        }, 4000);
-      }
+      // Temporary drops stay with EventSource's own retry. A CLOSED stream
+      // never reconnects by itself, so clear it and schedule exactly one retry.
+      if (source.readyState !== EventSource.CLOSED) return;
+      stream = null;
+      try { source.close(); } catch (_error) { /* ignore */ }
+      if (reconnectTimer) return;
+      reconnectTimer = setTimeout(function () {
+        reconnectTimer = null;
+        if (gameId === id && game) connectStream();
+      }, 4000);
     };
   }
 

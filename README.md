@@ -224,6 +224,20 @@ gitleaks detect --source=. --config=gitleaks.toml --no-banner   # full history (
 - Rotate `ALWAYS_DATA_API_KEY` or `ALWAYS_DATA_SSH_KEY` in GitHub secrets if a credential leaks.
 - The idle-time setting and the site/venv/DB live on the host, not in this repo.
 
+### Abandoned games
+
+Nothing is deleted automatically. Agree on a retention period first, inspect it as a dry run,
+then keep a backup before applying:
+
+```sh
+.venv/bin/python scripts/prune_games.py --days 30
+.venv/bin/python scripts/prune_games.py --days 30 --apply --backup /tmp/flop7-before.db
+```
+
+A game survives while either its creation or its newest move is inside the window, and the
+script removes dependent seat and move rows only for eligible games. A game that is only being
+watched, with no moves, still looks inactive: use a generous period and read the dry-run list.
+
 ## Security model
 
 - Seats are authorised by `secrets.token_urlsafe(16)` tokens returned **once** in the create

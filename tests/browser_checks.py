@@ -678,6 +678,49 @@ def test_connection_lost_chip_after_delay(r: Runner) -> None:
         assert "connection" in chip.inner_text().lower()
 
 
+def test_closed_event_stream_reconnects(r: Runner) -> None:
+    """A permanently closed stream is cleared and retried for the same game."""
+    view = r.create(("Ann", "Bob"))
+    calls = {"count": 0}
+
+    def closed(route: Any) -> None:
+        calls["count"] += 1
+        route.fulfill(status=404, body="gone")
+
+    with r.page() as page:
+        page.route("**/events*", closed)
+        r.join(page, view, 0)
+        deadline = time.monotonic() + 10
+        while calls["count"] < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(200)
+        assert calls["count"] >= 2, "a permanently closed stream was never retried"
+
+
+def test_retry_timer_cannot_reopen_a_left_game(r: Runner) -> None:
+    """Leaving the game cancels the pending reconnect for its closed stream."""
+    view = r.create(("Ann", "Bob"))
+    calls = {"count": 0}
+
+    def closed(route: Any) -> None:
+        calls["count"] += 1
+        route.fulfill(status=404, body="gone")
+
+    with r.page() as page:
+        page.route("**/events*", closed)
+        page.on("dialog", lambda dialog: dialog.accept())
+        r.join(page, view, 0)
+        deadline = time.monotonic() + 10
+        while calls["count"] < 1 and time.monotonic() < deadline:
+            page.wait_for_timeout(200)
+        assert calls["count"] >= 1
+        page.wait_for_timeout(300)  # let onerror schedule the retry
+        page.locator("#btn-new-game").click()
+        page.wait_for_selector("#setup-screen:not([hidden])")
+        settled = calls["count"]
+        page.wait_for_timeout(5000)
+        assert calls["count"] == settled, "a stale retry reopened the stream"
+
+
 def test_cold_start_wake_banner_on_delayed_create(r: Runner) -> None:
     """A sleeping host shows a translated wake hint while the first request is stalled."""
     with r.page() as page:

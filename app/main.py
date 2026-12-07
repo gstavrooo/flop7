@@ -342,21 +342,28 @@ def create_app(
         async def stream():
             last_version = None
             deadline = time.monotonic() + seconds
+
+            def poll():
+                # Runs in a worker thread: SQLite and the bot engine are
+                # synchronous and must not stall the event loop. Connection
+                # lifetimes stay inside this function.
+                drive_bot(game_id)
+                with db_engine.connect() as connection:
+                    row = load_row(connection, game_id)
+                if row is None:
+                    return None
+                return row.version, _state_view(json.loads(row.state), game_id, row.version)
+
             try:
                 yield "retry: 1000\n\n"
                 while True:
-                    drive_bot(game_id)
-                    with db_engine.connect() as connection:
-                        row = load_row(connection, game_id)
-                    if row is None:
+                    result = await asyncio.to_thread(poll)
+                    if result is None:
                         break
-                    if row.version != last_version:
-                        last_version = row.version
-                        yield (
-                            "data: "
-                            + json.dumps(_state_view(json.loads(row.state), game_id, row.version))
-                            + "\n\n"
-                        )
+                    version, view = result
+                    if version != last_version:
+                        last_version = version
+                        yield "data: " + json.dumps(view) + "\n\n"
                     if time.monotonic() >= deadline:
                         break
                     # tech-debt: one poll per viewer per second; move to a DB-notify

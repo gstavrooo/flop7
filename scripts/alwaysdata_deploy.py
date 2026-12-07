@@ -111,32 +111,43 @@ def service_url(address: str) -> str:
     return url.rstrip("/")
 
 
-def probe_health(url: str, opener: Opener = urllib.request.urlopen) -> bool:
+def probe_health(url: str, opener: Opener = urllib.request.urlopen) -> dict[str, Any] | None:
     """One GET of /api/health; any transport or JSON error means 'not healthy yet'."""
     try:
         with opener(f"{url}/api/health", timeout=10) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except OSError, ValueError:
-        return False
-    return payload.get("ok") is True
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def wait_for_health(
     url: str,
     *,
+    expected_revision: str,
     max_polls: int = 20,
     interval: int = 3,
     sleep: Callable[[int], None] = time.sleep,
     opener: Opener = urllib.request.urlopen,
 ) -> None:
-    """Poll the public URL until FastAPI answers healthy, or fail loudly."""
+    """Poll until FastAPI is healthy *and* runs the expected commit, or fail loudly."""
     for attempt in range(1, max_polls + 1):
-        if probe_health(url, opener):
-            return
+        payload = probe_health(url, opener)
+        if payload is not None and payload.get("ok") is True:
+            if payload.get("revision") == expected_revision:
+                return
+            print(
+                f"alwaysdata: healthy but revision {payload.get('revision')!r} "
+                f"!= expected {expected_revision!r}",
+                flush=True,
+            )
         print(f"alwaysdata: waiting for health ({attempt}/{max_polls})", flush=True)
         if attempt < max_polls:
             sleep(interval)
-    raise AlwaysDataError(f"{url}/api/health did not become healthy within {max_polls * interval} s")
+    raise AlwaysDataError(
+        f"{url}/api/health did not become healthy at revision {expected_revision!r} "
+        f"within {max_polls * interval} s"
+    )
 
 
 def main() -> None:
@@ -146,6 +157,9 @@ def main() -> None:
         raise AlwaysDataError("ALWAYS_DATA_API_KEY and ALWAYS_DATA_ACCOUNT must be set")
     address = os.environ.get("ALWAYS_DATA_ADDRESS") or f"{account}.alwaysdata.net"
     base = os.environ.get("ALWAYS_DATA_API_BASE", DEFAULT_API_BASE)
+    expected_revision = os.environ.get("EXPECTED_REVISION")
+    if not expected_revision:
+        raise AlwaysDataError("EXPECTED_REVISION must be set to the deployed commit SHA")
 
     def call(method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         return api_call(method, path, token, account, body, base=base)
@@ -161,7 +175,7 @@ def main() -> None:
     print(f"alwaysdata: restarting site {site_id}", flush=True)
     call("POST", f"/site/{site_id}/restart/")
     url = service_url(address)
-    wait_for_health(url)
+    wait_for_health(url, expected_revision=expected_revision)
 
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:

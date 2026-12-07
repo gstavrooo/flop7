@@ -96,7 +96,7 @@ def test_boot_migration_when_enabled(tmp_path):
     url = db_url(tmp_path)
     app = create_app(database_url=url, migrate_on_start=True)
     with TestClient(app) as client:
-        assert client.get("/api/health").json() == {"ok": True}
+        assert client.get("/api/health").json()["ok"] is True
     assert set(TABLE_NAMES) <= table_names(url)
 
 
@@ -104,5 +104,5 @@ def test_no_boot_migration_when_disabled(tmp_path):
     url = db_url(tmp_path)
     app = create_app(database_url=url, migrate_on_start=False)
     with TestClient(app) as client:
-        assert client.get("/api/health").json() == {"ok": True}
+        assert client.get("/api/health").json()["ok"] is True
     assert not set(TABLE_NAMES).intersection(table_names(url))

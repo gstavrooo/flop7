@@ -35,6 +35,10 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
+      - name: Resolve expected revision
+        id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -63,6 +67,7 @@ jobs:
         env:
           ALWAYS_DATA_API_KEY: ${{ secrets.ALWAYS_DATA_API_KEY }}
           ALWAYS_DATA_ACCOUNT: ${{ vars.ALWAYS_DATA_ACCOUNT }}
+          EXPECTED_REVISION: ${{ steps.revision.outputs.sha }}
         run: python scripts/alwaysdata_deploy.py
 
       - name: Smoke the public URL

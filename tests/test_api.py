@@ -447,3 +447,14 @@ def test_tokens_never_appear_in_logs_or_later_responses(env, caplog):
     )
     assert token not in caplog.text
     assert token not in json.dumps(client.get(f"/api/games/{game_id}").json())
+
+
+def test_health_revision_is_captured_at_startup(tmp_path, monkeypatch):
+    """The health revision comes from startup, not from the mutable environment per request."""
+    url = f"sqlite:///{tmp_path / 'flop7.db'}"
+    apply_migrations(url)
+    monkeypatch.setenv("APP_REVISION", "startup-sha")
+    app = create_app(database_url=url, rng=FixedRng())
+    monkeypatch.setenv("APP_REVISION", "later-sha")
+    with TestClient(app) as client:
+        assert client.get("/api/health").json() == {"ok": True, "revision": "startup-sha"}

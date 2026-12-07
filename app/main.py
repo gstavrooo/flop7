@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import random
+import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -39,6 +40,7 @@ from app.security import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 BOT_DELAY_SECONDS = 1.5
 SSE_POLL_SECONDS = 1.0
 MAX_SSE_SECONDS = 55
@@ -67,6 +69,29 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def resolve_revision() -> str | None:
+    """The deployed commit, read once at startup instead of on every request.
+
+    ``APP_REVISION`` wins for containers without a checkout; otherwise the
+    process reads its own checkout a single time when the app is created.
+    """
+    override = os.environ.get("APP_REVISION")
+    if override:
+        return override
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    revision = result.stdout.strip()
+    return revision if result.returncode == 0 and revision else None
+
+
 def client_key(request: Request) -> str:
     """The visitor's IP; uvicorn's proxy headers keep this from being the proxy itself."""
     forwarded = request.headers.get("x-forwarded-for")
@@ -89,9 +114,11 @@ def create_app(
     rng: Any | None = None,
     migrate_on_start: bool | None = None,
     rate_limiter: RateLimiter | None = None,
+    revision: str | None = None,
 ) -> FastAPI:
     """Application factory; tests inject a temporary database and a deterministic rng."""
     url = database_url or get_database_url()
+    app_revision = resolve_revision() if revision is None else revision
     should_migrate = (
         (os.environ.get("MIGRATE_ON_START") == "1") if migrate_on_start is None else migrate_on_start
     )
@@ -244,8 +271,8 @@ def create_app(
         return commit_move(game_id, body.version, body.seat, action, target, new_state)
 
     @app.get("/api/health")
-    def health() -> dict[str, bool]:
-        return {"ok": True}
+    def health() -> dict[str, Any]:
+        return {"ok": True, "revision": app_revision}
 
     @app.post("/api/games", status_code=201)
     def create_game(body: CreateGameBody) -> dict[str, Any]:

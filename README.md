@@ -241,8 +241,8 @@ shell does not inherit the site's `DATABASE_URL` and would otherwise open a new 
 `~/flop7/flop7.db` instead of `~/flop7/data/flop7.db`:
 
 ```sh
-DATABASE_URL=sqlite://$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30
-DATABASE_URL=sqlite://$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30 \
+DATABASE_URL=sqlite:////$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30
+DATABASE_URL=sqlite:////$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30 \
   --apply --backup /tmp/flop7-before.db
 ```
 

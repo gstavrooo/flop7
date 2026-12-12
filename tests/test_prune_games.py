@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
-from datetime import datetime, timedelta
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 
@@ -113,3 +116,36 @@ def test_backup_copies_the_database_before_apply(populated, tmp_path) -> None:
 def test_retention_must_be_positive() -> None:
     with pytest.raises(ValueError, match="at least one day"):
         prune_games.cutoff_for(0, now=NOW)
+
+
+def test_cli_runs_as_a_script_from_any_directory(tmp_path) -> None:
+    """Regression: `python scripts/prune_games.py` must import `app` without PYTHONPATH."""
+    url = f"sqlite:///{tmp_path / 'flop7.db'}"
+    apply_migrations(url)
+    engine = create_engine(url)
+    try:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        with engine.begin() as connection:
+            connection.execute(
+                insert(games).values(
+                    id="old", state="{}", version=0, winner=None, created_at=now - timedelta(days=60)
+                )
+            )
+            connection.execute(
+                insert(games).values(id="fresh", state="{}", version=0, winner=None, created_at=now)
+            )
+    finally:
+        engine.dispose()
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / "prune_games.py"), "--days", "30"],
+        cwd=tmp_path,
+        env={**os.environ, "DATABASE_URL": url},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "would delete 1 game(s)" in result.stdout
+    assert "old" in result.stdout and "fresh" not in result.stdout

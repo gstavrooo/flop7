@@ -236,11 +236,14 @@ Retention is **30 days**. [`prune-games.yml`](.github/workflows/prune-games.yml)
 to dry-run) — removes the previous rotating on-host backup
 `~/flop7/data/flop7-prune-backup.db`, applies the prune with a fresh backup at that path, and
 shows `du -h ~/flop7/data/flop7.db`. The same commands can be run by hand; inspect the dry run,
-then keep a backup before applying:
+then keep a backup before applying. On the host, pass the live database explicitly — an SSH
+shell does not inherit the site's `DATABASE_URL` and would otherwise open a new empty
+`~/flop7/flop7.db` instead of `~/flop7/data/flop7.db`:
 
 ```sh
-.venv/bin/python scripts/prune_games.py --days 30
-.venv/bin/python scripts/prune_games.py --days 30 --apply --backup /tmp/flop7-before.db
+DATABASE_URL=sqlite://$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30
+DATABASE_URL=sqlite://$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30 \
+  --apply --backup /tmp/flop7-before.db
 ```
 
 A game survives while either its creation or its newest move is inside the window, and the

@@ -14,11 +14,15 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.engine import Engine, make_url
+
+# Running this file as a script puts scripts/ on sys.path, not the repo root.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.db import create_db_engine, games, get_database_url, moves, seats
 

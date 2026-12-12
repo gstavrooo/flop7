@@ -165,6 +165,20 @@ class Runner:
         self.ready(page)
 
 
+def set_names(page: Page, text: str) -> None:
+    """Fill the per-seat name inputs from a comma-separated string."""
+    names = [part.strip() for part in text.split(",")]
+    rows = page.locator(".name-input")
+    while rows.count() < len(names):
+        page.locator("#add-seat").click()
+    while rows.count() > max(2, len(names)):
+        page.locator(".name-remove").last.click()
+    for index, name in enumerate(names):
+        rows.nth(index).fill(name)
+    for index in range(len(names), rows.count()):
+        rows.nth(index).fill("")
+
+
 # ---------------------------------------------------------------------------
 # Scenarios — one per browser-test bullet from spec section 8.
 # ---------------------------------------------------------------------------
@@ -281,11 +295,18 @@ def test_rematch_keeps_names_bot_and_seat(r: Runner) -> None:
         r.join(page, view, 0)
         page.wait_for_selector("#winner-banner:not([hidden])")
         page.locator('[data-action="rematch"]').click()
+        # Same-room rematch: the game id in the URL does not change.
         page.wait_for_function(
-            "old => new URL(location.href).searchParams.get('game') !== old", arg=view["id"]
+            "() => document.querySelector('#winner-banner').hidden && "
+            "document.querySelector('#dock-round').textContent.includes('Round 1')"
         )
         new_id = page.evaluate("() => new URL(location.href).searchParams.get('game')")
-        page.wait_for_selector("#invite-dialog[open]")  # new links after the deal, not a misleading toast
+        assert new_id == view["id"]
+        assert not page.locator("#invite-dialog").evaluate("d => d.open")
+        reset_view = r.get(new_id)
+        assert reset_view["winner"] is None
+        assert [p["total"] for p in reset_view["players"]] == [0, 0, 0]
+        assert reset_view["round"] == 1
         saved = page.evaluate("id => JSON.parse(localStorage.getItem('flop7:v1:game:' + id))", new_id)
         assert saved and isinstance(saved["value"]["tokens"]["0"], str)
 
@@ -406,7 +427,7 @@ def test_participant_preview_tracks_names_bot_and_language(r: Runner) -> None:
         page.goto(r.base_url + "/")
         r.ready(page)
         preview = page.locator("#participant-preview")
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         assert "Ann · Bob" in preview.inner_text() and "2 players" in preview.inner_text()
         page.locator("#add-bot").check()
         assert "🤖 Bot" in preview.inner_text() and "3 players" in preview.inner_text()
@@ -414,10 +435,148 @@ def test_participant_preview_tracks_names_bot_and_language(r: Runner) -> None:
         assert page.evaluate("() => document.documentElement.lang") == "de"
         assert "Spieler" in preview.inner_text() and "🤖 Bot" in preview.inner_text()
         page.locator("#add-bot").uncheck()
-        page.locator("#names").fill("Ann")
+        set_names(page, "Ann")
         assert "1 Spieler" in preview.inner_text()
         page.locator("#btn-language").click()  # -> English
         assert "1 player" in preview.inner_text()
+
+
+def test_name_rows_add_remove_and_preview(r: Runner) -> None:
+    with r.page() as page:
+        page.goto(r.base_url + "/")
+        r.ready(page)
+        preview = page.locator("#participant-preview")
+        assert page.locator(".name-input").count() == 2
+        assert page.locator(".name-input").first.get_attribute("aria-label")
+        set_names(page, "Ann, Bob")
+        assert "Ann · Bob" in preview.inner_text() and "2 players" in preview.inner_text()
+        # Remove is disabled at the two-row minimum.
+        assert page.locator(".name-remove").first.is_disabled()
+        page.locator("#add-seat").click()
+        assert page.locator(".name-input").count() == 3
+        page.locator(".name-input").nth(2).fill("Chris")
+        assert "Chris" in preview.inner_text() and "3 players" in preview.inner_text()
+        assert not page.locator(".name-remove").nth(2).is_disabled()
+        page.locator(".name-remove").nth(2).click()
+        assert page.locator(".name-input").count() == 2
+        assert "Chris" not in preview.inner_text() and "2 players" in preview.inner_text()
+        # The add button caps human rows at 6 (5 with a bot).
+        for expected in (3, 4, 5, 6):
+            page.locator("#add-seat").click()
+            assert page.locator(".name-input").count() == expected
+        assert page.locator("#add-seat").is_disabled()
+
+
+def test_bot_difficulty_greedy_is_sent_and_stored(r: Runner) -> None:
+    with r.page() as page:
+        sent: list[dict] = []
+
+        def capture(request: Any) -> None:
+            if request.method == "POST" and request.url.rstrip("/").endswith("/api/games"):
+                try:
+                    sent.append(request.post_data_json or {})
+                except Exception:  # noqa: BLE001, S110 — non-JSON bodies are not this test's concern
+                    pass
+
+        page.on("request", capture)
+        page.goto(r.base_url + "/")
+        r.ready(page)
+        assert page.locator("#bot-difficulty").is_disabled()
+        set_names(page, "Ann")
+        page.locator("#add-bot").check()
+        assert not page.locator("#bot-difficulty").is_disabled()
+        page.locator("#bot-difficulty").select_option("greedy")
+        page.locator("#btn-start").click()
+        page.wait_for_selector("#table-screen:not([hidden])")
+        assert sent and sent[-1].get("bot_difficulty") == "greedy", sent
+        game_id = page.evaluate("() => new URL(location.href).searchParams.get('game')")
+        view = r.get(game_id)
+        difficulty = view.get("bot_difficulty") or r.load(game_id).get("bot_difficulty")
+        assert difficulty == "greedy", view
+        stored = page.evaluate("() => JSON.parse(localStorage.getItem('flop7:v1:setup'))")
+        assert stored["value"]["botDifficulty"] == "greedy", stored
+
+
+def test_card_keyboard_focus_opens_explanation_and_survives_rerender(r: Runner) -> None:
+    view = r.create(("Ann", "Bob"))
+    state = r.clean(view["id"])
+    state["players"][0]["numbers"] = [5]
+    state["deck"] = [9, 8]
+    r.store(view["id"], state)
+    with r.page() as page:
+        r.join(page, view, 0)
+        page.wait_for_selector(".player-card .card")
+        card = page.locator('.player-card .card[data-seat="0"][data-index="0"]')
+        card.focus()
+        assert (
+            page.evaluate("() => document.activeElement && document.activeElement.getAttribute('data-card')")
+            == "5"
+        )
+        # A state refresh rebuilds the players area; focus must be restored.
+        state = r.load(view["id"])
+        state["deck"] = [9]
+        r.store(view["id"], state)
+        page.wait_for_function("() => document.querySelector('#dock-deck').textContent === 'Deck: 1'")
+        assert (
+            page.evaluate("() => document.activeElement && document.activeElement.getAttribute('data-seat')")
+            == "0"
+        )
+        page.keyboard.press("Enter")
+        page.wait_for_selector("#card-dialog[open]")
+        assert "adds its value" in page.locator("#card-explanation").inner_text()
+
+
+def test_history_dialog_shows_moves(r: Runner) -> None:
+    view = r.create(("Ann", "Bob"))
+    state = r.clean(view["id"])
+    state["deck"] = [5, 6]
+    r.store(view["id"], state)
+    with r.page() as page:
+        page.goto(r.base_url + "/")
+        r.ready(page)
+        assert page.locator("#btn-history").is_hidden()
+        r.join(page, view, 0)
+        page.wait_for_selector('[data-action="hit"]')
+        assert page.locator("#btn-history").is_visible()
+        page.locator('[data-action="hit"]').click()
+        page.wait_for_function("() => document.querySelector('#dock-deck').textContent === 'Deck: 1'")
+        page.locator("#btn-history").click()
+        page.wait_for_selector("#history-dialog[open]")
+        lines = page.locator("#history-list li").all_inner_texts()
+        assert any("Ann" in line for line in lines), lines
+        assert any("hits" in line.lower() for line in lines), lines
+        page.locator("#history-dialog .dialog-close").click()
+        assert page.locator("#history-dialog").is_hidden()
+
+
+def test_copy_all_invite_links(r: Runner) -> None:
+    with r.page() as page:
+        page.goto(r.base_url + "/")
+        r.ready(page)
+        set_names(page, "Ann, Bob")
+        page.locator("#btn-start").click()
+        page.wait_for_selector("#invite-dialog[open]")
+        page.evaluate(
+            "() => { window.__copiedAll = ''; "
+            "Object.defineProperty(navigator, 'clipboard', {configurable: true, "
+            "value: {writeText: (t) => { window.__copiedAll = t; return Promise.resolve(); }}}); }"
+        )
+        page.locator('[data-action="copy-all"]').click()
+        page.wait_for_function(
+            "() => document.querySelector('#invite-feedback').textContent.includes('copied')"
+        )
+        copied = page.evaluate("() => window.__copiedAll")
+        assert "Seat 1: Ann" in copied and "Seat 2: Bob" in copied, copied
+        assert copied.count("?game=") == 2, copied
+        assert "private" in copied.lower(), copied  # keepSafe warning line first
+        page.evaluate(
+            "() => Object.defineProperty(navigator, 'clipboard', {configurable: true, "
+            "value: {writeText: () => Promise.reject(new Error('denied'))}})"
+        )
+        page.locator('[data-action="copy-all"]').click()
+        page.wait_for_function(
+            "() => document.querySelector('#invite-feedback').textContent.includes('failed')"
+        )
 
 
 def test_card_explanation_and_progress(r: Runner) -> None:
@@ -620,7 +779,7 @@ def test_blocked_and_corrupt_storage_degrade_gracefully(r: Runner) -> None:
         page.goto(r.base_url + "/")
         r.ready(page)
         page.wait_for_selector("#storage-hint:not([hidden])")
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.locator("#btn-start").click()
         page.wait_for_selector("#table-screen:not([hidden])")
         assert page.locator(".player-card").count() == 2
@@ -632,7 +791,7 @@ def test_blocked_and_corrupt_storage_degrade_gracefully(r: Runner) -> None:
         page.evaluate("() => localStorage.setItem('flop7:v1:game:broken', 'not-an-object')")
         page.reload()
         page.wait_for_selector("#setup-screen:not([hidden])")
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.locator("#btn-start").click()
         page.wait_for_selector("#table-screen:not([hidden])")
 
@@ -753,7 +912,7 @@ def test_stale_stream_snapshot_does_not_roll_back(r: Runner) -> None:
         page.on("dialog", lambda dialog: dialog.accept())
         page.locator("#btn-new-game").click()
         page.wait_for_selector("#setup-screen:not([hidden])")
-        page.locator("#names").fill("Cara, Dan")
+        set_names(page, "Cara, Dan")
         page.locator("#btn-start").click()
         page.wait_for_selector("#table-screen:not([hidden])")
         assert "Version 12" not in page.locator("#players").inner_text()
@@ -811,7 +970,7 @@ def test_cold_start_wake_banner_on_delayed_create(r: Runner) -> None:
               }).observe(el, { attributes: true, attributeFilter: ['hidden'] });
             }"""
         )
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.evaluate("() => { window.__start = performance.now(); }")
         page.locator("#btn-start").click()
         page.wait_for_selector("#table-screen:not([hidden])", timeout=20000)
@@ -837,7 +996,7 @@ def test_failed_create_offers_translated_retry(r: Runner) -> None:
         page.route("**/api/games", flaky_create)
         page.goto(r.base_url + "/")
         r.ready(page)
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.locator("#btn-start").click()
         page.wait_for_selector("#toast:not([hidden])", timeout=10000)
         retry = page.locator("#toast-retry")
@@ -891,7 +1050,7 @@ def test_invite_links_copy_qr_and_share(r: Runner) -> None:
     with r.page() as page:
         page.goto(r.base_url + "/")
         r.ready(page)
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.locator("#btn-start").click()
         page.wait_for_selector("#invite-dialog[open]")
         game_id = page.evaluate("() => new URL(location.href).searchParams.get('game')")
@@ -967,7 +1126,7 @@ def test_invite_url_box_shows_the_whole_link(r: Runner) -> None:
     with r.page() as page:
         page.goto(r.base_url + "/")
         r.ready(page)
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.locator("#btn-start").click()
         page.wait_for_selector("#invite-dialog[open]")
         box = page.locator(".invite-row").nth(1).locator("textarea.invite-link")
@@ -1005,7 +1164,7 @@ def test_invite_dialog_waits_for_the_deal(r: Runner) -> None:
     with r.page() as page:
         page.goto(r.base_url + "/")
         r.ready(page)
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.locator("#btn-start").click()
         page.wait_for_selector("#table-screen:not([hidden])")
         assert page.locator("#invite-dialog").evaluate("d => !d.open"), "invite dialog covered the deal"
@@ -1016,7 +1175,7 @@ def test_solo_bot_game_has_no_invite_dialog(r: Runner) -> None:
     with r.page() as page:
         page.goto(r.base_url + "/")
         r.ready(page)
-        page.locator("#names").fill("Ann")
+        set_names(page, "Ann")
         page.locator("#add-bot").check()
         page.locator("#btn-start").click()
         page.wait_for_selector("#table-screen:not([hidden])")
@@ -1222,7 +1381,7 @@ def test_copy_feedback_stays_inside_invite_dialog(r: Runner) -> None:
     with r.page() as page:
         page.goto(r.base_url + "/")
         r.ready(page)
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.locator("#btn-start").click()
         page.wait_for_selector("#invite-dialog[open]")
         button = page.locator(".invite-row").nth(1).locator('[data-action="copy"]')
@@ -1339,11 +1498,18 @@ def test_keyboard_shortcuts_and_guards(r: Runner) -> None:
 
 def test_topbar_icon_labels_and_sound_pressed(r: Runner) -> None:
     """AC-15: centred emoji buttons, translated aria-labels, sound aria-pressed."""
-    icons = {"📖", "🌐", "🔊", "🔇", "☀️", "🌙", "🔄"}
+    icons = {"📖", "🌐", "🔊", "🔇", "☀️", "🌙", "🔄", "📜"}
     with r.page() as page:
         page.goto(r.base_url + "/")
         r.ready(page)
-        selectors = ("#btn-rules", "#btn-language", "#btn-sound", "#btn-theme", "#btn-new-game")
+        selectors = (
+            "#btn-rules",
+            "#btn-language",
+            "#btn-sound",
+            "#btn-theme",
+            "#btn-history",
+            "#btn-new-game",
+        )
         for selector in selectors:
             button = page.locator(selector)
             assert button.get_attribute("aria-label")
@@ -1383,7 +1549,7 @@ def test_topbar_icon_labels_and_sound_pressed(r: Runner) -> None:
 
 
 def test_mobile_toolbar_and_dock_are_compact(r: Runner) -> None:
-    """All five icons clear the wordmark; the dock stays low without clipping actions."""
+    """All six icons clear the wordmark; the dock stays low without clipping actions."""
     view = r.create(("Ann", "Bob"))
     r.store(view["id"], r.clean(view["id"]))  # deterministic: no deal-time pending action
     with r.page(MOBILE) as page:
@@ -1591,7 +1757,7 @@ def test_double_start_creates_only_one_game(r: Runner) -> None:
         page.route("**/api/games", slow_create)
         page.goto(r.base_url + "/")
         r.ready(page)
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.evaluate("() => { const b = document.getElementById('btn-start'); b.click(); b.click(); }")
         page.wait_for_selector("#table-screen:not([hidden])", timeout=10000)
         assert calls["n"] == 1, f"created {calls['n']} games"
@@ -1662,7 +1828,7 @@ def test_duplicate_names_are_rejected(r: Runner) -> None:
     with r.page() as page:
         page.goto(r.base_url + "/")
         r.ready(page)
-        page.locator("#names").fill("Ann, Ann")
+        set_names(page, "Ann, Ann")
         page.locator("#btn-start").click()
         error = page.locator("#setup-error")
         page.wait_for_selector("#setup-error:not([hidden])")
@@ -1685,7 +1851,7 @@ def test_unknown_api_error_is_not_leaked(r: Runner) -> None:
         page.route("**/api/games", unknown_error)
         page.goto(r.base_url + "/")
         r.ready(page)
-        page.locator("#names").fill("Ann, Bob")
+        set_names(page, "Ann, Bob")
         page.locator("#btn-start").click()
         error = page.locator("#setup-error")
         page.wait_for_selector("#setup-error:not([hidden])")

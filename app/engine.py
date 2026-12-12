@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 # Stable error messages from spec 2.2 (verbatim; translated by the frontend).
 GAME_OVER = "game is over"
@@ -22,6 +22,9 @@ INVALID_TARGET = "invalid target"
 NO_CARDS_LEFT = "no cards left"
 TOO_MANY_AUTOMATIC = "too many automatic moves"
 BAD_PLAYER_COUNT = "a game needs 2 to 6 players including the optional bot"
+BAD_BOT_DIFFICULTY = "unknown bot difficulty"
+REMATCH_UNAVAILABLE = "rematch is only available after a win"
+BOT_DIFFICULTIES = ("cautious", "normal", "greedy")
 
 MODIFIERS = ("+2", "+4", "+6", "+8", "+10", "x2")
 ACTIONS = ("freeze", "flip3", "second")
@@ -32,7 +35,41 @@ EVENT_LIMIT = 12
 MAX_AUTOMATIC = 1000
 
 Card = int | str
-State = dict[str, Any]
+
+
+class Player(TypedDict):
+    name: str
+    bot: bool
+    total: int
+    numbers: list[int]
+    mods: list[str]
+    second: bool
+    frozen: bool
+    status: str
+    round_score: int
+    round_flop7: bool
+    score: NotRequired[int]
+
+
+class State(TypedDict):
+    players: list[Player]
+    deck: list[Card]
+    discard: list[Card]
+    round: int
+    turn: int
+    round_over: bool
+    winner: int | None
+    pending: list[dict[str, Any]]
+    last_round: list[dict[str, Any]] | None
+    events: list[dict[str, Any]]
+    next_event_id: int
+    deal_index: NotRequired[int]
+    deal_starter: NotRequired[int]
+    bot_due_at: NotRequired[float]
+    deck_count: NotRequired[int]
+    scores: NotRequired[list[int]]
+    targets: NotRequired[list[int]]
+    bot_difficulty: NotRequired[str]
 
 
 class IllegalMove(ValueError):
@@ -58,12 +95,14 @@ def build_deck(rng: Any) -> list[Card]:
     return deck
 
 
-def new_game(names: Sequence[str], *, bot: bool = False, rng: Any) -> State:
+def new_game(names: Sequence[str], *, bot: bool = False, bot_difficulty: str = "normal", rng: Any) -> State:
     """Create a fresh state; the optional bot is appended as the last seat."""
     seats = list(names) + (["Bot"] if bot else [])
     if not 2 <= len(seats) <= 6:
         raise IllegalMove(BAD_PLAYER_COUNT)
-    players = [
+    if bot_difficulty not in BOT_DIFFICULTIES:
+        raise IllegalMove(BAD_BOT_DIFFICULTY)
+    players: list[Player] = [
         {
             "name": name,
             "bot": bot and index == len(names),
@@ -90,6 +129,7 @@ def new_game(names: Sequence[str], *, bot: bool = False, rng: Any) -> State:
         "last_round": None,
         "events": [],
         "next_event_id": 1,
+        "bot_difficulty": bot_difficulty,
     }
 
 
@@ -100,7 +140,7 @@ def _emit(state: State, event_type: str, **data: Any) -> None:
         del state["events"][:-EVENT_LIMIT]
 
 
-def round_score(player: State) -> int:
+def round_score(player: Player) -> int:
     """numbers (doubled by x2) first, then +N modifiers, then the flop7 bonus."""
     score = sum(player["numbers"])
     if "x2" in player["mods"]:
@@ -468,6 +508,44 @@ def start_round(state: State, rng: Any, *, resume: bool = False) -> State:
     return new
 
 
+def rematch(state: State, rng: Any) -> State:
+    """Reset a finished game in the same room and deal a fresh first round."""
+    if state["winner"] is None:
+        raise IllegalMove(REMATCH_UNAVAILABLE)
+    new = copy.deepcopy(state)
+    difficulty = new.get("bot_difficulty", "normal")
+    reset_players: list[Player] = [
+        {
+            "name": player["name"],
+            "bot": player["bot"],
+            "total": 0,
+            "numbers": [],
+            "mods": [],
+            "second": False,
+            "frozen": False,
+            "status": "active",
+            "round_score": 0,
+            "round_flop7": False,
+        }
+        for player in new["players"]
+    ]
+    new["players"] = reset_players
+    new["deck"] = build_deck(rng)
+    new["discard"] = []
+    new["round"] = 1
+    new["turn"] = 0
+    new["round_over"] = False
+    new["winner"] = None
+    new["pending"] = []
+    new["last_round"] = None
+    new["events"] = []
+    new["next_event_id"] = 1
+    new["bot_difficulty"] = difficulty
+    new.pop("deal_index", None)
+    new.pop("deal_starter", None)
+    return start_round(new, rng)
+
+
 def bot_seat(state: State) -> int | None:
     return next((seat for seat, player in enumerate(state["players"]) if player["bot"]), None)
 
@@ -491,7 +569,11 @@ def bot_action(state: State) -> dict[str, Any]:
     if state["turn"] != seat:
         return {"action": "wait"}
     player = state["players"][seat]
-    if not player["second"] and (round_score(player) >= 18 or len(player["numbers"]) >= 4):
+    thresholds = {"cautious": (12, 3), "normal": (18, 4), "greedy": (26, 5)}
+    score_limit, number_limit = thresholds.get(state.get("bot_difficulty", "normal"), thresholds["normal"])
+    if not player["second"] and (
+        round_score(player) >= score_limit or len(player["numbers"]) >= number_limit
+    ):
         return {"action": "stay"}
     return {"action": "hit"}
 
@@ -512,14 +594,26 @@ def bot_move(state: State, rng: Any) -> State:
 
 
 def public_view(state: State) -> State:
-    """Full state minus the hidden deck, with derived scores and targets."""
-    view = copy.deepcopy(state)
-    view.pop("deck", None)
-    view.pop("deal_index", None)  # internal deal-resume cursor
-    view.pop("deal_starter", None)  # internal fixed deal order anchor
-    view["deck_count"] = len(state["deck"])
-    for seat, player in enumerate(view["players"]):
+    """Whitelisted public view: no deck or internal scheduling/deal fields."""
+    players = copy.deepcopy(state["players"])
+    scores: list[int] = []
+    for seat, player in enumerate(players):
         player["score"] = _current_score(state, seat)
-    view["scores"] = [player["score"] for player in view["players"]]
-    view["targets"] = _valid_targets(state, view["pending"][0]) if view["pending"] else []
+        scores.append(player["score"])
+    view: State = {
+        "players": players,
+        "discard": copy.deepcopy(state["discard"]),
+        "round": state["round"],
+        "turn": state["turn"],
+        "round_over": state["round_over"],
+        "winner": state["winner"],
+        "pending": copy.deepcopy(state["pending"]),
+        "last_round": copy.deepcopy(state["last_round"]),
+        "events": copy.deepcopy(state["events"]),
+        "next_event_id": state["next_event_id"],
+        "bot_difficulty": state.get("bot_difficulty", "normal"),
+        "deck_count": len(state["deck"]),
+        "scores": scores,
+        "targets": _valid_targets(state, state["pending"][0]) if state["pending"] else [],
+    }
     return view

@@ -31,6 +31,7 @@
         <button id="btn-language" class="icon-btn" type="button" data-i18n-aria="nav.language" aria-label="Language" data-i18n-title="nav.language" title="Language"><span class="btn-icon" aria-hidden="true">🌐</span></button>
         <button id="btn-sound" class="icon-btn" type="button" data-i18n-aria="nav.soundOn" aria-label="Sound on" aria-pressed="true" data-i18n-title="nav.soundOn" title="Sound on"><span class="btn-icon" aria-hidden="true">🔊</span></button>
         <button id="btn-theme" class="icon-btn" type="button" data-i18n-aria="nav.themeLight" aria-label="Theme: light" data-i18n-title="nav.themeLight" title="Theme: light"><span class="btn-icon" aria-hidden="true">☀️</span></button>
+        <button id="btn-history" class="icon-btn" type="button" data-i18n-aria="nav.history" aria-label="History" data-i18n-title="nav.history" title="History" hidden><span class="btn-icon" aria-hidden="true">📜</span></button>
         <button id="btn-new-game" class="icon-btn" type="button" data-i18n-aria="nav.newGame" aria-label="New game" data-i18n-title="nav.newGame" title="New game" hidden><span class="btn-icon" aria-hidden="true">🔄</span></button>
       </nav>
     </header>
@@ -44,12 +45,12 @@
 
         <form id="setup-form" novalidate>
           <div class="player-box">
-            <label class="field-label" for="names" data-i18n="setup.namesLabel"></label>
+            <span id="names-label" class="field-label" data-i18n="setup.namesLabel"></span>
             <div class="box-inner">
-              <input id="names" name="names" type="text" autocomplete="off" spellcheck="false"
-                     data-i18n-placeholder="setup.namesPlaceholder" placeholder="Ann, Bob, Chris">
+              <div id="names-list" class="names-list" role="group" aria-labelledby="names-label"></div>
               <span id="bot-chip" class="bot-chip" hidden data-i18n="setup.botChip">🤖 Bot</span>
             </div>
+            <button id="add-seat" class="btn add-seat-btn" type="button" data-i18n="setup.addSeat">Add player</button>
           </div>
 
           <p id="participant-preview" class="participant-preview"></p>
@@ -57,6 +58,15 @@
           <div class="checks">
             <label class="check"><input id="hotseat" type="checkbox" checked> <span data-i18n="setup.hotseat"></span></label>
             <label class="check"><input id="add-bot" type="checkbox"> <span data-i18n="setup.addBot"></span></label>
+          </div>
+
+          <div class="difficulty-row">
+            <label class="field-label" for="bot-difficulty" data-i18n="setup.difficulty"></label>
+            <select id="bot-difficulty" disabled>
+              <option value="cautious" data-i18n="setup.difficulty.cautious">Cautious — stays early</option>
+              <option value="normal" selected data-i18n="setup.difficulty.normal">Normal</option>
+              <option value="greedy" data-i18n="setup.difficulty.greedy">Greedy — pushes longer</option>
+            </select>
           </div>
 
           <p id="setup-error" class="error" role="alert" hidden></p>
@@ -107,7 +117,16 @@
       <p id="invite-feedback" class="invite-feedback" role="status" aria-live="polite"></p>
       <div id="invite-list" class="invite-list"></div>
       <div class="dialog-actions">
+        <button id="invite-copy-all" class="btn" type="button" data-action="copy-all" data-i18n="invite.copyAll">Copy all links</button>
         <button id="invite-close" class="btn" type="button" data-i18n="invite.close"></button>
+      </div>
+    </dialog>
+
+    <dialog id="history-dialog" class="dialog" aria-labelledby="history-title">
+      <h2 id="history-title" class="dialog-title" data-i18n="history.title"></h2>
+      <ul id="history-list" class="history-list"></ul>
+      <div class="dialog-actions">
+        <button class="btn dialog-close" type="button" data-i18n="invite.close"></button>
       </div>
     </dialog>
 

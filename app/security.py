@@ -14,6 +14,7 @@ TOKEN_REQUIRED = "this device does not control that seat"
 GAME_NOT_FOUND = "game not found"
 STALE_WRITE = "game changed in the meantime, reload and try again"
 BAD_NAMES = "each name must be 1 to 20 characters after trimming"
+DUPLICATE_NAMES = "each player needs a different name"
 
 # A strict CSP for a no-build static app: external scripts/styles are never injected.
 SECURITY_HEADERS = {

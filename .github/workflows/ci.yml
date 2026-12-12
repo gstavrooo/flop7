@@ -89,6 +89,12 @@ jobs:
       - name: Ruff format check
         run: ruff format --check .
 
+      - name: JavaScript syntax check (node --check)
+        run: |
+          for file in app/static/app.js app/static/i18n.js app/static/theme.js app/static/qrcode.js; do
+            node --check "$file"
+          done
+
       - name: Shellcheck (pinned tool image)
         run: >-
           docker run --rm -v "$PWD:/work" -w /work

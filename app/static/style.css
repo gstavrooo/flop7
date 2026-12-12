@@ -279,8 +279,15 @@ button { font-family: inherit; }
 .field-label { display: block; font-weight: bold; margin-bottom: 8px; }
 .box-inner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
-#names {
+.names-list {
   flex: 1 1 240px;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.name-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.name-input {
+  flex: 1 1 180px;
   min-width: 0;
   padding: 10px;
   font: inherit;
@@ -289,6 +296,31 @@ button { font-family: inherit; }
   background: var(--paper);
   border: var(--border-width) solid var(--line);
 }
+.name-remove { flex: none; min-width: 44px; padding: 6px 10px; }
+.add-seat-btn { margin-top: 10px; }
+
+.difficulty-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 14px 0 20px;
+}
+.difficulty-row .field-label { margin-bottom: 0; }
+#bot-difficulty {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 10px;
+  font: inherit;
+  font-size: 16px; /* avoid iOS Safari focus zoom */
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--border-width) solid var(--line);
+}
+#bot-difficulty:disabled { opacity: 0.55; }
+
+.history-list { display: grid; gap: 6px; margin: 0 0 16px; padding-left: 22px; }
+.history-list li { line-height: 1.35; }
 
 .bot-chip {
   flex: none;
@@ -676,11 +708,13 @@ body.is-setup .dock { height: auto; min-height: 0; padding-bottom: 12px; }
   :root { --dock-height: 160px; } /* 200px eats a quarter of a phone screen */
   .tagline { display: none; }
   .wordmark { font-size: 1.15rem; padding: 2px 8px; }
-  .topbar { padding: 6px 8px; gap: 8px; }
-  .top-actions { gap: 6px; }
-  .icon-btn { width: 36px; height: 36px; }
+  .topbar { padding: 6px 8px; gap: 6px; }
+  .top-actions { gap: 4px; }
+  .icon-btn { width: 34px; height: 34px; }
   .btn-icon { font-size: 16px; }
   .main { padding: 8px; }
+  .name-row, .difficulty-row { flex-wrap: wrap; }
+  .name-input, #bot-difficulty { flex-basis: 140px; }
   /* One seat per row. The table scrolls inside .main when there are many players;
    * the page and dock stay fixed. app.js follows the active seat on turn changes. */
   .players { grid-template-columns: 1fr; gap: 8px; }

@@ -1,12 +1,15 @@
-# Spec section 3: one small image served by uvicorn. The deploy workflow builds
-# this image, smoke-tests it and pushes the tested tag to GHCR.
+# CI container-test only: this image is built and smoke-tested in CI; the live
+# alwaysdata host deploys from a checkout, not from this image.
 FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+
+ARG APP_REVISION=
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
     DATABASE_URL=sqlite:////data/flop7.db \
-    MIGRATE_ON_START=1
+    MIGRATE_ON_START=1 \
+    APP_REVISION=${APP_REVISION}
 
 # Apply Debian security fixes to the pinned base (Trivy fails on fixable
 # HIGH/CRITICAL findings in the container-test gate).

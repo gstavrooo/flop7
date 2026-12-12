@@ -52,8 +52,7 @@ jobs:
         run: |
           set -eu
           case "$DEPLOY_REF" in
-            [A-Za-z0-9._/-]*) ;;
-            *) echo "invalid ref: $DEPLOY_REF" >&2; exit 1 ;;
+            ""|-[A-Za-z0-9._-]*|*[!A-Za-z0-9._/-]*|*..*) echo "invalid ref: $DEPLOY_REF" >&2; exit 1 ;;
           esac
           if [ -z "$ALWAYS_DATA_KNOWN_HOSTS" ]; then
             echo "ALWAYS_DATA_KNOWN_HOSTS is not configured; refusing to trust a live scan" >&2

@@ -53,6 +53,7 @@ moves = Table(
     Column("seat", Integer, nullable=False),
     Column("action", String(16), nullable=False),
     Column("target", Integer, nullable=True),
+    Column("round", Integer, nullable=True),
     Column("created_at", DateTime, nullable=False),
 )
 

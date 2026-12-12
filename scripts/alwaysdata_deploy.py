@@ -121,6 +121,20 @@ def probe_health(url: str, opener: Opener = urllib.request.urlopen) -> dict[str,
     return payload if isinstance(payload, dict) else None
 
 
+def already_at_revision(url: str, expected_revision: str, opener: Opener = urllib.request.urlopen) -> bool:
+    """True when the live site already reports healthy at ``expected_revision``."""
+    payload = probe_health(url, opener)
+    return payload is not None and payload.get("ok") is True and payload.get("revision") == expected_revision
+
+
+def write_github_output(site_id: Any, url: str, output_path: str | None = None) -> None:
+    """Append ``site_id``/``service_url`` outputs, as the success path always has."""
+    path = output_path if output_path is not None else os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.writelines(f"site_id={site_id}\nservice_url={url}\n")
+
+
 def wait_for_health(
     url: str,
     *,
@@ -150,7 +164,7 @@ def wait_for_health(
     )
 
 
-def main() -> None:
+def main(*, api: Callable[..., Any] | None = None, opener: Opener | None = None) -> None:
     token = os.environ.get("ALWAYS_DATA_API_KEY")
     account = os.environ.get("ALWAYS_DATA_ACCOUNT")
     if not token or not account:
@@ -161,8 +175,11 @@ def main() -> None:
     if not expected_revision:
         raise AlwaysDataError("EXPECTED_REVISION must be set to the deployed commit SHA")
 
+    api_fn = api_call if api is None else api
+    opener_fn: Opener = urllib.request.urlopen if opener is None else opener
+
     def call(method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-        return api_call(method, path, token, account, body, base=base)
+        return api_fn(method, path, token, account, body, base=base)
 
     site = find_site(call("GET", "/site/"), address)
     if site is None:
@@ -172,15 +189,18 @@ def main() -> None:
     if not site_id:
         raise AlwaysDataError("site has no id")
 
+    url = service_url(address)
+    if already_at_revision(url, expected_revision, opener=opener_fn):
+        print(f"already at revision {expected_revision!r}; skipping restart", flush=True)
+        write_github_output(site_id, url)
+        print(f"alwaysdata: healthy at {url}", flush=True)
+        return
+
     print(f"alwaysdata: restarting site {site_id}", flush=True)
     call("POST", f"/site/{site_id}/restart/")
-    url = service_url(address)
-    wait_for_health(url, expected_revision=expected_revision)
+    wait_for_health(url, expected_revision=expected_revision, opener=opener_fn)
 
-    output_path = os.environ.get("GITHUB_OUTPUT")
-    if output_path:
-        with open(output_path, "a", encoding="utf-8") as handle:
-            handle.writelines(f"site_id={site_id}\nservice_url={url}\n")
+    write_github_output(site_id, url)
     print(f"alwaysdata: healthy at {url}", flush=True)
 
 

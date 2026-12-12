@@ -47,14 +47,17 @@ def test_initial_migration_creates_the_three_tables(tmp_path):
             "seat",
             "token_hash",
         }
-        assert {column["name"] for column in inspector.get_columns("moves")} == {
+        moves_columns = {column["name"]: column for column in inspector.get_columns("moves")}
+        assert set(moves_columns) == {
             "id",
             "game_id",
             "seat",
             "action",
             "target",
+            "round",
             "created_at",
         }
+        assert moves_columns["round"]["nullable"] is True
         assert inspector.get_pk_constraint("seats")["constrained_columns"] == ["game_id", "seat"]
         assert [index["name"] for index in inspector.get_indexes("moves")] == ["ix_moves_game_id"]
     finally:

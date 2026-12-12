@@ -24,6 +24,10 @@
     "game not found": "error.gameNotFound",
     "game changed in the meantime, reload and try again": "error.staleWrite",
     "each name must be 1 to 20 characters after trimming": "error.badNames",
+    "each player needs a different name": "error.duplicateNames",
+    "unknown bot difficulty": "error.badBotDifficulty",
+    "rematch is only available after a win": "error.rematchUnavailable",
+    "not ready": "error.notReady",
     "invalid request": "error.invalidRequest"
   };
 
@@ -71,12 +75,14 @@
   let setupErrorKey = null;
   let newCardTimer = null;
   let lastTurnSeat = null;
+  let historyData = null;
 
   const $ = function (id) { return document.getElementById(id); };
   const els = {
     setupScreen: $("setup-screen"), tableScreen: $("table-screen"),
-    form: $("setup-form"), names: $("names"), botChip: $("bot-chip"),
-    addBot: $("add-bot"), hotseat: $("hotseat"), preview: $("participant-preview"),
+    form: $("setup-form"), namesList: $("names-list"), addSeat: $("add-seat"), botChip: $("bot-chip"),
+    addBot: $("add-bot"), botDifficulty: $("bot-difficulty"),
+    hotseat: $("hotseat"), preview: $("participant-preview"),
     setupError: $("setup-error"),
     players: $("players"), dealHint: $("deal-hint"), winnerBanner: $("winner-banner"),
     winnerTitle: $("winner-title"), winnerMargin: $("winner-margin"),
@@ -91,8 +97,10 @@
     dockEvent: $("dock-event"), tieBanner: $("tie-banner"),
     btnRules: $("btn-rules"), btnLanguage: $("btn-language"),
     btnSound: $("btn-sound"), btnTheme: $("btn-theme"), btnNewGame: $("btn-new-game"),
+    btnHistory: $("btn-history"),
     inviteDialog: $("invite-dialog"), inviteList: $("invite-list"),
     inviteFeedback: $("invite-feedback"),
+    historyDialog: $("history-dialog"), historyList: $("history-list"),
     rulesDialog: $("rules-dialog"), cardDialog: $("card-dialog"),
     cardExplanation: $("card-explanation")
   };
@@ -403,6 +411,8 @@
 
   function render() {
     I18n.apply(document);
+    refreshNameRows();
+    if (els.historyDialog && els.historyDialog.open && historyData) renderHistory(historyData);
     if (setupErrorKey) els.setupError.textContent = t(setupErrorKey);
     els.storageHint.hidden = Storage.available();
     const inGame = game !== null;
@@ -441,6 +451,7 @@
   }
 
   function renderTopbar() {
+    if (els.btnHistory) els.btnHistory.hidden = !game;
     const light = Theme.get() === "light";
     const themeKey = light ? "nav.themeLight" : "nav.themeDark";
     const themeLabel = t(themeKey);
@@ -457,14 +468,96 @@
     els.btnSound.setAttribute("data-i18n-title", soundKey);
   }
 
+  // ---- per-seat name inputs (setup) ----
+  function maxHumanRows() {
+    return els.addBot && els.addBot.checked ? 5 : 6; // the bot counts toward the 6 cap
+  }
+
+  function nameInputs() {
+    return Array.prototype.slice.call(els.namesList.querySelectorAll(".name-input"));
+  }
+
+  function collectNames() {
+    return nameInputs().map(function (input) { return input.value.trim(); }).filter(Boolean);
+  }
+
+  function refreshNameRows() {
+    if (!els.namesList) return;
+    const rows = els.namesList.querySelectorAll(".name-row");
+    rows.forEach(function (row, index) {
+      const input = row.querySelector(".name-input");
+      const remove = row.querySelector(".name-remove");
+      if (input) {
+        input.setAttribute("data-seat", String(index));
+        input.setAttribute("aria-label", t("setup.playerName", { n: index + 1 }));
+        input.setAttribute("placeholder", t("setup.namesPlaceholder"));
+      }
+      if (remove) {
+        remove.setAttribute("data-seat", String(index));
+        remove.setAttribute("aria-label", t("setup.removeSeat", { n: index + 1 }));
+        remove.disabled = rows.length <= 2;
+      }
+    });
+    if (els.addSeat) els.addSeat.disabled = rows.length >= maxHumanRows();
+    if (els.botDifficulty) els.botDifficulty.disabled = !(els.addBot && els.addBot.checked);
+  }
+
+  function createNameRow(index, value) {
+    const row = el("div", "name-row");
+    const input = el("input", "name-input");
+    input.type = "text";
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("spellcheck", "false");
+    input.setAttribute("data-seat", String(index));
+    input.value = value || "";
+    input.addEventListener("input", function () { clearSetupError(); updatePreview(); });
+    const remove = el("button", "btn name-remove", "×");
+    remove.type = "button";
+    remove.setAttribute("data-seat", String(index));
+    remove.addEventListener("click", function () {
+      if (els.namesList.querySelectorAll(".name-row").length <= 2) return;
+      row.remove();
+      refreshNameRows();
+      updatePreview();
+    });
+    row.appendChild(input);
+    row.appendChild(remove);
+    return row;
+  }
+
+  function setNameRows(names) {
+    if (!els.namesList) return;
+    const values = Array.isArray(names) ? names : [];
+    const count = Math.max(2, Math.min(values.length, 6));
+    els.namesList.textContent = "";
+    for (let i = 0; i < count; i += 1) {
+      els.namesList.appendChild(createNameRow(i, typeof values[i] === "string" ? values[i] : ""));
+    }
+    refreshNameRows();
+  }
+
+  function addNameRow() {
+    if (!els.namesList) return;
+    const rows = els.namesList.querySelectorAll(".name-row");
+    if (rows.length >= maxHumanRows()) return;
+    const row = createNameRow(rows.length, "");
+    els.namesList.appendChild(row);
+    refreshNameRows();
+    updatePreview();
+    const input = row.querySelector(".name-input");
+    if (input) input.focus();
+  }
+
   function updatePreview() {
-    const names = els.names.value.split(",").map(function (n) { return n.trim(); }).filter(Boolean);
+    const names = collectNames();
     if (els.addBot.checked) names.push(t("setup.botChip"));
     els.botChip.hidden = !els.addBot.checked;
+    if (els.botDifficulty) els.botDifficulty.disabled = !els.addBot.checked;
     const joined = names.join(" · ");
     els.preview.textContent = names.length === 1
       ? t("setup.previewOne", { names: joined })
       : t("setup.previewMany", { names: joined, count: names.length });
+    refreshNameRows();
   }
 
   function statusFor(player, seat) {
@@ -488,6 +581,17 @@
   }
 
   function renderPlayers() {
+    // Preserve keyboard focus on a card across rebuilds (see restore below).
+    const activeEl = document.activeElement;
+    let focusSeat = null;
+    let focusIndex = null;
+    if (activeEl && els.players.contains(activeEl) && activeEl.getAttribute &&
+        activeEl.getAttribute("data-card") !== null &&
+        activeEl.getAttribute("data-seat") !== null &&
+        activeEl.getAttribute("data-index") !== null) {
+      focusSeat = activeEl.getAttribute("data-seat");
+      focusIndex = activeEl.getAttribute("data-index");
+    }
     els.players.textContent = "";
     const current = game.players.map(function (player) {
       return player.numbers.concat(player.mods).map(String);
@@ -590,9 +694,10 @@
           button.style.animationDelay = (dealAt - Date.now()) + "ms";
         }
         button.type = "button";
-        // Cards are informational; keeping them out of the tab order avoids
-        // dozens of tab stops before the dock controls.
-        button.tabIndex = -1;
+        // Cards stay in the tab order so keyboard users can reach the card
+        // explanations: Enter/Space on a focused card opens its dialog.
+        button.setAttribute("data-seat", String(seat));
+        button.setAttribute("data-index", String(index));
         button.setAttribute("data-card", text);
         const announced = newCardUntil[dealKey(seat, index, text)] ? "newCard" : "card.label";
         button.setAttribute("aria-label", t(announced, { card: text }));
@@ -602,6 +707,13 @@
       els.players.appendChild(card);
     });
     lastSeatCards = current;
+
+    if (focusSeat !== null && focusIndex !== null) {
+      const match = els.players.querySelector(
+        'button[data-seat="' + focusSeat + '"][data-index="' + focusIndex + '"]'
+      );
+      if (match) match.focus();
+    }
 
     // Follow the active seat in hot-seat games: with several players the card
     // can be far below the fold, while the dock only shows the action.
@@ -807,11 +919,12 @@
     }
   }
 
-  async function startNewGame(names, withBot, after) {
+  async function startNewGame(names, withBot, botDifficulty, after) {
+    const difficulty = botDifficulty || "normal";
     const view = await api("/api/games", {
       method: "POST",
-      body: JSON.stringify({ players: names, bot: withBot }),
-      retry: function () { return startNewGame(names, withBot, after); }
+      body: JSON.stringify({ players: names, bot: withBot, bot_difficulty: difficulty }),
+      retry: function () { return startNewGame(names, withBot, botDifficulty, after); }
     });
     closeStream();
     tokens = {};
@@ -832,8 +945,12 @@
   async function createGame(event) {
     event.preventDefault();
     if (creating || loading) return; // a slow cold start must not create two games
-    const names = els.names.value.split(",").map(function (n) { return n.trim(); }).filter(Boolean);
+    const names = collectNames();
     const withBot = els.addBot.checked;
+    const allowedDifficulties = ["cautious", "normal", "greedy"];
+    const botDifficulty = withBot && els.botDifficulty &&
+      allowedDifficulties.indexOf(els.botDifficulty.value) !== -1
+      ? els.botDifficulty.value : "normal";
     if (names.length + Number(withBot) < 2) { setSetupError(t("setup.errorEmpty")); return; }
     if (names.length + Number(withBot) > 6) { setSetupError(t("setup.errorTooMany")); return; }
     if (names.some(function (n) { return n.length < 1 || n.length > 20; })) {
@@ -851,8 +968,10 @@
     mySeat = 0;
     hotseat = els.hotseat.checked;
     try {
-      await startNewGame(names, withBot, function () {
-        Storage.set("setup", { names: names.join(", "), bot: withBot, hotseat: hotseat });
+      await startNewGame(names, withBot, botDifficulty, function () {
+        Storage.set("setup", {
+          names: names, bot: withBot, hotseat: hotseat, botDifficulty: botDifficulty
+        });
         openInvitesAfterDeal();
       });
     } catch (err) {
@@ -890,6 +1009,7 @@
     lastTurnSeat = null;
     dockSignature = "";
     inviteSignature = "";
+    historyData = null;
     clearEvent();
     history.replaceState(null, "", location.pathname);
     render();
@@ -898,15 +1018,36 @@
   async function rematch() {
     if (!game || busy) return;
     busy = true;
-    const names = game.players.filter(function (p) { return !p.bot; })
-      .map(function (p) { return p.name; });
-    const withBot = game.players.some(function (p) { return p.bot; });
+    let seat;
+    if (Object.prototype.hasOwnProperty.call(tokens, mySeat)) {
+      seat = Number(mySeat);
+    } else {
+      const keys = Object.keys(tokens);
+      if (!keys.length) { busy = false; return; }
+      seat = Number(keys[0]);
+    }
     try {
-      await startNewGame(names, withBot, openInvitesAfterDeal); // mySeat + hotseat stay the same
+      const view = await api("/api/games/" + encodeURIComponent(gameId) + "/rematch", {
+        method: "POST",
+        headers: { "X-Seat-Token": tokens[seat] || "" },
+        body: JSON.stringify({ seat: seat, version: game.version })
+      });
+      // Same room, restarted: events restart from id 1 and the deal is fresh.
+      // Tokens, invites and the stream stay exactly as they are.
+      lastEventId = 0;
+      lastSeatCards = null;
+      applyView(view);
     } catch (err) {
-      toast(translateError(err.detail), err.retry);
+      if (err.status === 0 || err.status >= 500) {
+        toast(t("error.moveUncertain"));
+        await reloadGame();
+      } else {
+        toast(translateError(err.detail));
+        if (err.status === 409) await reloadGame();
+      }
     } finally {
       busy = false;
+      render();
     }
   }
 
@@ -1020,6 +1161,27 @@
     failed();
   }
 
+  function copyAllLinks() {
+    if (!hasInvites()) return;
+    const lines = [t("invite.keepSafe")];
+    inviteSeats.forEach(function (entry) {
+      lines.push(
+        t("invite.seat", { n: entry.seat + 1, name: entry.name }) + ": " +
+        inviteUrl(entry.seat, entry.token)
+      );
+    });
+    const text = lines.join("\n");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        setInviteFeedback(t("invite.copyAllDone"));
+      }).catch(function () {
+        setInviteFeedback(t("invite.copyFailed"));
+      });
+      return;
+    }
+    setInviteFeedback(t("invite.copyFailed"));
+  }
+
   function shareLink(link) {
     if (!navigator.share) return;
     navigator.share({ title: "Flop7", url: link }).catch(function () { /* user cancelled */ });
@@ -1048,6 +1210,43 @@
 
   function openRules() {
     if (!els.rulesDialog.open) els.rulesDialog.showModal();
+  }
+
+  function renderHistory(data) {
+    if (!els.historyList) return;
+    historyData = data || null;
+    els.historyList.textContent = "";
+    const moves = data && Array.isArray(data.moves) ? data.moves : [];
+    if (!moves.length) {
+      els.historyList.appendChild(el("li", null, t("history.empty")));
+      return;
+    }
+    const known = ["hit", "stay", "next", "target", "rematch"];
+    moves.forEach(function (move) {
+      if (!move || typeof move !== "object") return;
+      const name = Number.isInteger(move.seat) && game && game.players[move.seat]
+        ? game.players[move.seat].name : playerName(move.seat);
+      const actionKey = "history.action." + move.action;
+      const actionText = known.indexOf(move.action) !== -1 ? t(actionKey) : String(move.action || "");
+      const text = move.round !== null && move.round !== undefined
+        ? t("history.line", { round: move.round, name: name, action: actionText })
+        : t("history.lineNoRound", { name: name, action: actionText });
+      els.historyList.appendChild(el("li", null, text));
+    });
+    if (!els.historyList.children.length) {
+      els.historyList.appendChild(el("li", null, t("history.empty")));
+    }
+  }
+
+  async function openHistory() {
+    if (!game || !gameId) return;
+    try {
+      const data = await api("/api/games/" + encodeURIComponent(gameId) + "/history");
+      renderHistory(data);
+      if (els.historyDialog && !els.historyDialog.open) els.historyDialog.showModal();
+    } catch (err) {
+      toast(translateError(err.detail));
+    }
   }
 
   function showCard(value) {
@@ -1156,6 +1355,7 @@
   }
 
   async function bootstrap() {
+    setNameRows([]);
     I18n.apply(document);
     render();
     const url = parseUrl();
@@ -1186,9 +1386,20 @@
     } else {
       const setup = Storage.get("setup");
       if (setup && typeof setup === "object") {
-        if (typeof setup.names === "string") els.names.value = setup.names;
         els.addBot.checked = setup.bot === true;
         els.hotseat.checked = setup.hotseat !== false;
+        let storedNames = [];
+        if (Array.isArray(setup.names)) {
+          storedNames = setup.names.filter(function (n) { return typeof n === "string"; });
+        } else if (typeof setup.names === "string") {
+          // Legacy storage: names were one comma-separated string.
+          storedNames = setup.names.split(",").map(function (n) { return n.trim(); }).filter(Boolean);
+        }
+        setNameRows(storedNames);
+        const allowedDifficulties = ["cautious", "normal", "greedy"];
+        if (els.botDifficulty && allowedDifficulties.indexOf(setup.botDifficulty) !== -1) {
+          els.botDifficulty.value = setup.botDifficulty;
+        }
       }
       updatePreview();
     }
@@ -1196,8 +1407,15 @@
 
   // ---- wiring ----
   els.form.addEventListener("submit", createGame);
-  els.names.addEventListener("input", function () { clearSetupError(); updatePreview(); });
-  els.addBot.addEventListener("change", function () { clearSetupError(); updatePreview(); });
+  if (els.addSeat) els.addSeat.addEventListener("click", addNameRow);
+  if (els.botDifficulty) {
+    els.botDifficulty.addEventListener("change", function () { clearSetupError(); });
+  }
+  els.addBot.addEventListener("change", function () {
+    clearSetupError();
+    refreshNameRows();
+    updatePreview();
+  });
 
   document.addEventListener("click", function (event) {
     const button = event.target.closest("button[data-action]");
@@ -1211,6 +1429,7 @@
     else if (action === "rematch") rematch();
     else if (action === "invite") openInvites();
     else if (action === "copy") copyLink(button.getAttribute("data-value"), button);
+    else if (action === "copy-all") copyAllLinks();
     else if (action === "share") shareLink(button.getAttribute("data-value"));
     else if (action === "qr") renderQr(button);
   });
@@ -1221,6 +1440,7 @@
   });
 
   els.btnRules.addEventListener("click", openRules);
+  if (els.btnHistory) els.btnHistory.addEventListener("click", openHistory);
   els.btnLanguage.addEventListener("click", function () { I18n.cycleLanguage(); });
   els.btnTheme.addEventListener("click", function () { Theme.cycle(); });
   els.btnNewGame.addEventListener("click", leaveGame);

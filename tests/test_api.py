@@ -15,10 +15,11 @@ from sqlalchemy import create_engine, select, update
 
 from app import engine as rules
 from app.db import games, moves, seats
-from app.main import create_app
+from app.main import RATE_LIMITED, create_app
 from app.migrate import apply_migrations
 from app.security import (
     BAD_NAMES,
+    DUPLICATE_NAMES,
     GAME_NOT_FOUND,
     SECURITY_HEADERS,
     STALE_WRITE,
@@ -43,8 +44,11 @@ def env(tmp_path):
         yield client, url
 
 
-def create(client, players=("A", "B"), *, bot: bool = False) -> dict:
-    response = client.post("/api/games", json={"players": list(players), "bot": bot})
+def create(client, players=("A", "B"), *, bot: bool = False, bot_difficulty: str = "normal") -> dict:
+    response = client.post(
+        "/api/games",
+        json={"players": list(players), "bot": bot, "bot_difficulty": bot_difficulty},
+    )
     assert response.status_code == 201, response.text
     return response.json()
 
@@ -249,13 +253,17 @@ def test_moves_are_persisted(env):
     try:
         with engine.connect() as connection:
             audit = connection.execute(
-                select(moves.c.seat, moves.c.action, moves.c.target)
+                select(moves.c.seat, moves.c.action, moves.c.target, moves.c.round)
                 .where(moves.c.game_id == game_id)
                 .order_by(moves.c.id)
             ).all()
     finally:
         engine.dispose()
-    assert [tuple(entry) for entry in audit] == [(0, "hit", None), (1, "hit", None), (2, "target", 0)]
+    assert [tuple(entry) for entry in audit] == [
+        (0, "hit", None, 1),
+        (1, "hit", None, 1),
+        (2, "target", 0, 1),
+    ]
 
 
 def test_illegal_moves_use_stable_409_messages(env):
@@ -277,7 +285,12 @@ def test_illegal_moves_use_stable_409_messages(env):
     set_state(url, game_id, state)
     assert post("hit", 0, 0).json()["detail"] == rules.CHOOSE_TARGET
     assert post("target", 1, 0, target=0).json()["detail"] == rules.NOT_YOUR_DECISION
-    assert post("target", 0, 0, target=99).json()["detail"] == rules.INVALID_TARGET
+    # Out-of-range targets are rejected by request validation; an in-range but
+    # non-targetable seat still gets the stable engine message.
+    out_of_range = post("target", 0, 0, target=99)
+    assert out_of_range.status_code == 422
+    assert out_of_range.json()["detail"] == "invalid request"
+    assert post("target", 0, 0, target=5).json()["detail"] == rules.INVALID_TARGET
 
     state = json.loads(row_for(url, game_id).state)
     state["pending"] = []
@@ -502,3 +515,203 @@ def test_health_revision_is_captured_at_startup(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_REVISION", "later-sha")
     with TestClient(app) as client:
         assert client.get("/api/health").json() == {"ok": True, "revision": "startup-sha"}
+
+
+# --- Docs, validation hardening, duplicates and bot difficulty -----------------
+
+
+def test_fastapi_docs_are_disabled(env):
+    client, _ = env
+    for path in ("/docs", "/openapi.json", "/redoc"):
+        assert client.get(path).status_code == 404, path
+
+
+def test_duplicate_names_return_422(env):
+    client, _ = env
+    for body in (
+        {"players": ["A", "A"]},
+        {"players": ["  A ", "A"]},
+        {"players": ["Bot", "B"], "bot": True},
+        {"players": ["A", "Bot"], "bot": True},
+    ):
+        response = client.post("/api/games", json=body)
+        assert response.status_code == 422, body
+        assert response.json()["detail"] == DUPLICATE_NAMES, body
+
+
+def test_request_constraint_validation_returns_invalid_request(env):
+    client, _ = env
+    # More than six listed players fails pydantic's max_length before the
+    # manual player-count check (which still covers six players plus a bot).
+    too_many = client.post("/api/games", json={"players": list("ABCDEFG")})
+    assert too_many.status_code == 422
+    assert too_many.json()["detail"] == "invalid request"
+
+    view = create(client)
+    game_id = view["id"]
+    cases = [
+        (f"/api/games/{game_id}/hit", {"seat": 6, "version": 0}),
+        (f"/api/games/{game_id}/hit", {"seat": -1, "version": 0}),
+        (f"/api/games/{game_id}/hit", {"seat": 0, "version": -1}),
+        (f"/api/games/{game_id}/target", {"seat": 0, "version": 0, "target": 6}),
+        (f"/api/games/{game_id}/target", {"seat": 0, "version": 0, "target": -1}),
+    ]
+    for path, body in cases:
+        response = client.post(path, json=body, headers=auth(view))
+        assert response.status_code == 422, body
+        assert response.json()["detail"] == "invalid request", body
+
+
+def test_unknown_bot_difficulty_returns_422(env):
+    client, _ = env
+    response = client.post(
+        "/api/games", json={"players": ["A", "B"], "bot": True, "bot_difficulty": "brutal"}
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == rules.BAD_BOT_DIFFICULTY
+
+
+def test_created_game_carries_bot_difficulty(env):
+    client, url = env
+    view = create(client, ("Human",), bot=True, bot_difficulty="greedy")
+    assert view["bot_difficulty"] == "greedy"
+    assert "bot_due_at" not in view
+    fetched = client.get(f"/api/games/{view['id']}").json()
+    assert fetched["bot_difficulty"] == "greedy"
+    stored = json.loads(row_for(url, view["id"]).state)
+    assert stored["bot_difficulty"] == "greedy"
+    assert create(client)["bot_difficulty"] == "normal"
+
+
+# --- Same-room rematch ---------------------------------------------------------
+
+
+def test_rematch_before_a_win_returns_409(env):
+    client, _ = env
+    view = create(client)
+    response = client.post(
+        f"/api/games/{view['id']}/rematch",
+        json={"seat": 0, "version": 0},
+        headers=auth(view),
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == rules.REMATCH_UNAVAILABLE
+
+
+def test_rematch_after_a_win_resets_the_same_game(env):
+    client, url = env
+    view = create(client, ("Human",), bot=True, bot_difficulty="cautious")
+    game_id = view["id"]
+    state = json.loads(row_for(url, game_id).state)
+    state["winner"] = 0
+    state["players"][0]["total"] = 210
+    state["players"][1]["total"] = 150
+    state["players"][0]["numbers"] = [12, 6]
+    set_state(url, game_id, state)
+
+    response = client.post(
+        f"/api/games/{game_id}/rematch",
+        json={"seat": 0, "version": 0},
+        headers=auth(view),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["id"] == game_id
+    assert body["version"] == 1
+    assert body["winner"] is None
+    assert body["round"] == 1 and body["round_over"] is False
+    assert body["bot_difficulty"] == "cautious"
+    assert [(p["name"], p["bot"]) for p in body["players"]] == [("Human", False), ("Bot", True)]
+    assert [p["total"] for p in body["players"]] == [0, 0]
+    assert "bot_due_at" not in body and "deck" not in body
+
+    stored = json.loads(row_for(url, game_id).state)
+    assert stored["winner"] is None
+    assert stored["bot_due_at"] > time.time()  # the bot is scheduled, not due instantly
+    history = client.get(f"/api/games/{game_id}/history").json()
+    assert [(m["seat"], m["action"], m["round"]) for m in history["moves"]] == [(0, "rematch", 1)]
+
+
+# --- Moves history -------------------------------------------------------------
+
+
+def test_history_returns_recorded_moves_with_round(env):
+    client, url = env
+    view = create(client)
+    game_id = view["id"]
+    set_state(url, game_id, with_deck(json.loads(row_for(url, game_id).state), [5, 6]))
+
+    assert (
+        client.post(
+            f"/api/games/{game_id}/hit", json={"seat": 0, "version": 0}, headers=auth(view)
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/games/{game_id}/hit", json={"seat": 1, "version": 1}, headers=auth(view, 1)
+        ).status_code
+        == 200
+    )
+
+    response = client.get(f"/api/games/{game_id}/history")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == game_id
+    assert [(m["seat"], m["action"], m["target"], m["round"]) for m in body["moves"]] == [
+        (0, "hit", None, 1),
+        (1, "hit", None, 1),
+    ]
+    assert all(isinstance(m["created_at"], str) and m["created_at"] for m in body["moves"])
+
+
+def test_history_includes_bot_moves_with_round(env):
+    client, url = env
+    view = create(client, ("Human",), bot=True)
+    game_id = view["id"]
+    make_bot_due(url, game_id)
+    assert client.get(f"/api/games/{game_id}").status_code == 200
+
+    body = client.get(f"/api/games/{game_id}/history").json()
+    assert [(m["seat"], m["action"], m["target"], m["round"]) for m in body["moves"]] == [(1, "hit", None, 1)]
+
+
+def test_history_for_unknown_game_returns_404(env):
+    client, _ = env
+    response = client.get("/api/games/unknown/history")
+    assert response.status_code == 404
+    assert response.json()["detail"] == GAME_NOT_FOUND
+
+
+# --- Readiness and global games cap -------------------------------------------
+
+
+def test_ready_returns_ok_and_revision_when_database_is_up(env):
+    client, _ = env
+    response = client.get("/api/ready")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["revision"] == client.get("/api/health").json()["revision"]
+
+
+def test_ready_returns_503_when_tables_are_missing(tmp_path):
+    url = f"sqlite:///{tmp_path / 'flop7.db'}"
+    app = create_app(database_url=url, rng=FixedRng(), migrate_on_start=False)
+    with TestClient(app) as client:
+        response = client.get("/api/ready")
+    assert response.status_code == 503
+    assert response.json()["detail"] == "not ready"
+
+
+def test_global_games_cap_returns_429(tmp_path):
+    url = f"sqlite:///{tmp_path / 'flop7.db'}"
+    apply_migrations(url)
+    app = create_app(database_url=url, rng=FixedRng(), max_games=2)
+    with TestClient(app) as client:
+        for _ in range(2):
+            assert client.post("/api/games", json={"players": ["A", "B"]}).status_code == 201
+        blocked = client.post("/api/games", json={"players": ["A", "B"]})
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"] == RATE_LIMITED
+    assert blocked.headers["Retry-After"] == "3600"

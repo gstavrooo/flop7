@@ -4,8 +4,8 @@ A browser-based, multi-player push-your-luck card game with live updates and per
 
 ## Status
 
-Complete and tagged `v1.0.0`. The live service is <https://gstavrooo.alwaysdata.net>; the former
-Render deployment is **paused** (setup retained).
+Complete and tagged `v1.0.0`. The live service is <https://gstavrooo.alwaysdata.net>, deployed by
+the single alwaysdata path ([`.github/workflows/deploy-alwaysdata.yml`](.github/workflows/deploy-alwaysdata.yml)).
 The specification that drove the build (`FLOP7-SPEC.md`) and the phase prompts are kept on the
 owner's machine and are deliberately not part of this repository.
 
@@ -45,12 +45,12 @@ or connected to the publisher of Flip 7.
 
 | Concern | Choice |
 | --- | --- |
-| Runtime | FastAPI, uvicorn; Python 3.14 venv on the live host, 3.15 slim container (digest-pinned) for CI |
+| Runtime | FastAPI, uvicorn; Python 3.14 venv on the live host, CI-only Python 3.15 slim container (digest-pinned) |
 | Frontend | Vanilla JS/CSS in `app/static/`, no build step, no npm |
 | Storage | SQLite file via SQLAlchemy Core; Alembic migrations applied on boot |
-| Hosting | alwaysdata free plan, one *User program* site; Render free tier paused (setup retained) |
+| Hosting | alwaysdata free plan, one *User program* site |
 | Dependencies | `requirements.in` / `requirements-dev.in` compiled to hashed lockfiles with pip-tools |
-| Quality gates | pytest, Playwright browser regressions, container smoke + Trivy, ruff, shellcheck, actionlint, zizmor, gitleaks |
+| Quality gates | pytest, Playwright browser regressions, container smoke + Trivy, ruff, `node --check`, shellcheck, actionlint, zizmor, gitleaks |
 
 ## Architecture
 
@@ -78,17 +78,20 @@ and stale clients harmless (409 → reload).
 
 ```mermaid
 flowchart TD
-  PR["Pull request"] --> CI["CI: test · container-test · browser-test<br/>lint · gitleaks (full history)"]
+  PR["Pull request"] --> CI["CI: test · container-test · browser-test<br/>lint (incl. node --check) · gitleaks (full history)"]
   CI -->|"green gates + squash merge"| MAIN["main"]
-  MAIN -->|"push · daily 05:23 UTC"| IMAGE["deploy.yml: build + test the SHA-tagged image<br/>GHCR/Render/smoke/prune steps paused"]
   MAIN -->|"push · daily 05:23 UTC · manual dispatch"| PULL["deploy-alwaysdata.yml: SSH pull exact ref, install hashed deps"]
-  PULL --> RESTART["alwaysdata API: restart site, poll /api/health"]
+  PULL --> RESTART["alwaysdata API: restart site (skipped if already at revision), poll /api/health"]
   RESTART --> SMOKE["Public URL smoke: health, UI, 403, 200, 409, SSE"]
+  SCHED["Schedule: Mon 04:41 UTC"] --> PRUNE["prune-games.yml: 30-day retention<br/>dry-run, then apply with rotating on-host backup"]
 ```
 
 Every merge to `main` deploys the exact merged commit to alwaysdata automatically; the daily
 05:23 UTC run catches Dependabot merges, which fire no push event. Manual dispatch redeploys `main`
-or another ref. A failed public smoke leaves a red run — the fix is a new commit, never an automatic rollback.
+or another ref. The restart is skipped when the live site already reports the expected revision.
+A failed public smoke leaves a red run — the fix is a new commit, never an automatic rollback.
+Separately, [`prune-games.yml`](.github/workflows/prune-games.yml) prunes games inactive for
+30 days every Monday at 04:41 UTC (see *Abandoned games* below).
 
 ## Local development
 
@@ -119,17 +122,24 @@ After editing a `*.in` file, recompile both lockfiles (runtime first — the dev
 ## Running
 
 uvicorn serves the JSON API and the static files from one app. `DATABASE_URL` defaults to
-`sqlite:///flop7.db`; `PORT` defaults to `8080`. Set `MIGRATE_ON_START=1` to apply Alembic
-migrations before serving (the app refuses to start against a legacy, unmigrated schema):
+`sqlite:///flop7.db`; `PORT` defaults to `8080`. `MAX_GAMES_TOTAL` (default `10000`; `0` disables)
+caps the total number of games — creating a game at the cap is rejected with 429. Set
+`MIGRATE_ON_START=1` to apply Alembic migrations before serving (the app refuses to start against a
+legacy, unmigrated schema):
 
 ```sh
 MIGRATE_ON_START=1 .venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8080}"
 ```
 
-Endpoints: `POST /api/games`, `POST /api/games/{id}/{hit,stay,next,target}`, `GET /api/games/{id}`,
-`GET /api/games/{id}/events?seconds=N` (SSE), `GET /api/health`, plus the static root. Seat tokens
+Endpoints: `POST /api/games`, `POST /api/games/{id}/{hit,stay,next,target}`,
+`POST /api/games/{id}/rematch`, `GET /api/games/{id}`, `GET /api/games/{id}/history`,
+`GET /api/games/{id}/events?seconds=N` (SSE), `GET /api/health`, `GET /api/ready`, plus the static
+root. The persisted `bot_due_at` in the game state is unaffected by these endpoints. Seat tokens
 are returned only in the create response and must be sent back in the `X-Seat-Token` header; a stale
 `version` yields 409.
+
+The create body accepts an optional `bot_difficulty` (`"cautious"`, `"normal"` or `"greedy"`) for
+the optional bot; it is ignored for games without a bot.
 
 The frontend at `/` is a single page: create a game (optionally hot-seat and/or with a bot), then
 hand out the per-seat invite links from the Invite dialog. Invite tokens travel only in the URL
@@ -145,7 +155,7 @@ opens the rules; shortcuts are ignored in inputs, textareas and open dialogs.
 gates from the spec: `test` (pytest from the hashed dev lockfile), `container-test`
 (`scripts/test-image.sh`: build, HTTP smoke via `scripts/smoke.sh`, Trivy fixable HIGH/CRITICAL scan
 with `.trivyignore`), `browser-test` (Playwright/Chromium on pinned `ubuntu-24.04`, mobile and
-desktop, no screenshots/traces), `lint` (ruff, shellcheck, actionlint, zizmor offline) and
+desktop, no screenshots/traces), `lint` (ruff, `node --check` on the static JS, shellcheck, actionlint, zizmor offline) and
 `gitleaks` (whole history). All actions and tool images are pinned by SHA/digest.
 
 Branches are trunk-based: squash-merge only, linear history, no direct pushes to `main`. PRs are
@@ -175,27 +185,17 @@ gh workflow run deploy-alwaysdata.yml -R gstavrooo/flop7 -f ref=main   # optiona
 
 The job checks out that ref, pulls it on the host over SSH, reinstalls the hashed runtime
 dependencies, restarts the site via `scripts/alwaysdata_deploy.py` (alwaysdata API: find the site by
-address, `POST /site/<id>/restart/`, poll `/api/health`), then runs `scripts/smoke.sh` against the
-public URL. Secrets: `ALWAYS_DATA_API_KEY`, `ALWAYS_DATA_SSH_KEY`, `ALWAYS_DATA_KNOWN_HOSTS`
-(the verified host key, never discovered with `ssh-keyscan`); variable `ALWAYS_DATA_ACCOUNT`.
-The repo has a read-only GitHub deploy key for remote pulls; the CI SSH key is stored as a secret.
-
-### Render (paused, setup retained)
-
-The former host <https://flop7-01ed.onrender.com> is no longer deployed to. The GHCR push, Render
-deploy, public smoke and image-prune steps in
-[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) are guarded by the repository
-variable `RENDER_DEPLOY_ENABLED` (currently `false`); the build and image-test steps still run on
-pushes to `main`. The Render service, `scripts/render_deploy.py` and the `RENDER_*` secrets/variables
-are deliberately kept so setting that variable to `true` reactivates the setup without rebuilding
-it. The old Render instance may still answer with its last deployed snapshot, but it receives no
-updates and its ephemeral DB is unrelated to the live data.
+address, `POST /site/<id>/restart/` — skipped when the site already reports the expected revision —
+then poll `/api/health`), then runs `scripts/smoke.sh` against the public URL. Secrets:
+`ALWAYS_DATA_API_KEY`, `ALWAYS_DATA_SSH_KEY`, `ALWAYS_DATA_KNOWN_HOSTS` (the verified host key,
+never discovered with `ssh-keyscan`); variable `ALWAYS_DATA_ACCOUNT`. The repo has a read-only
+GitHub deploy key for remote pulls; the CI SSH key is stored as a secret.
 
 One-time prerequisites for the current host:
 
 1. An alwaysdata account on the free Public Cloud plan (1 GB disk, 256 MB RAM, non-commercial use,
    only the account's own `*.alwaysdata.net` address — no custom domain and no Docker).
-2. SSH access with a key, a read-only GitHub deploy key on the private repo for `git pull`, and a
+2. SSH access with a key, a read-only GitHub deploy key on this public repo for `git pull`, and a
    second SSH key for GitHub Actions stored as `ALWAYS_DATA_SSH_KEY`. The alwaysdata SSH host key
    is verified once through a trusted channel and stored as `ALWAYS_DATA_KNOWN_HOSTS`; the
    workflow fails closed instead of scanning it at deploy time.
@@ -216,7 +216,9 @@ One-time prerequisites for the current host:
 gh run list --limit 10                                    # recent CI / Deploy runs
 gh run view <id> --log-failed                             # logs only when something is red
 gh workflow run deploy-alwaysdata.yml -f ref=main         # manual redeploy / ad-hoc ref
+gh workflow run prune-games.yml -f apply=false            # manual prune dry-run (schedule applies)
 curl -fsS https://gstavrooo.alwaysdata.net/api/health     # live health
+curl -fsS https://gstavrooo.alwaysdata.net/api/ready      # readiness
 ssh gstavrooo@ssh-gstavrooo.alwaysdata.net 'tail -50 ~/admin/logs/sites/<site-id>.log'  # site log (id in the admin)
 gitleaks detect --source=. --config=gitleaks.toml --no-banner   # full history (CI fetches all refs)
 ```
@@ -229,7 +231,11 @@ gitleaks detect --source=. --config=gitleaks.toml --no-banner   # full history (
 
 ### Abandoned games
 
-Nothing is deleted automatically. Agree on a retention period first, inspect it as a dry run,
+Retention is **30 days**. [`prune-games.yml`](.github/workflows/prune-games.yml) runs weekly
+(Mondays 04:41 UTC): it always dry-runs first, then — on scheduled runs (manual dispatch defaults
+to dry-run) — removes the previous rotating on-host backup
+`~/flop7/data/flop7-prune-backup.db`, applies the prune with a fresh backup at that path, and
+shows `du -h ~/flop7/data/flop7.db`. The same commands can be run by hand; inspect the dry run,
 then keep a backup before applying:
 
 ```sh
@@ -245,7 +251,9 @@ watched, with no moves, still looks inactive: use a generous period and read the
 
 - Seats are authorised by `secrets.token_urlsafe(16)` tokens returned **once** in the create
   response, stored only as SHA-256 digests and compared with `hmac.compare_digest`. Tokens are never
-  logged or returned again; a wrong/absent token is a 403.
+  logged or returned again; a wrong/absent token is a 403. Tokens never expire and cannot be
+  revoked by design: an invite link is full seat control until the game is pruned. FastAPI's docs
+  endpoints are disabled.
 - Invite links carry the token in the URL **fragment** (`…?game=<id>#seat=<n>&token=<t>`), which is
   never sent to the server, and the app strips it from the address bar after reading it.
 - All responses carry locked-down headers (`X-Content-Type-Options`, `Referrer-Policy`, strict CSP,
@@ -254,6 +262,8 @@ watched, with no moves, still looks inactive: use a generous period and read the
 - In-process rate limits per visitor IP: 30 game creations/minute and 10 concurrent SSE streams by
   default (`RATE_CREATE_PER_MIN` / `RATE_SSE_MAX_PER_IP`; `0` disables either). Breaches get 429 with
   `Retry-After`. Limits are per worker and reset on restart; they are abuse guards, not quotas.
+  Separately, `MAX_GAMES_TOTAL` (default `10000`; `0` disables) caps the total number of games,
+  with 429 once the cap is reached.
 - The SQLite file has no network exposure. The CI container runs as `nobody` with `pip` removed;
   the live host runs the same hashed runtime dependencies in a per-account venv. No secrets, keys
   or credentials live in the repo — gitleaks scans the whole history on every PR.
@@ -274,8 +284,7 @@ watched, with no moves, still looks inactive: use a generous period and read the
   the cost of one request per viewer per second; bot decisions are driven by viewers' polls.
 - **Public-repo CI:** pull-request workflows use least-privilege tokens and never receive deploy
   secrets; deploy workflows run only on trusted `main` pushes, the daily schedule or manual
-  dispatch, never on pull requests. Required status checks and branch protection can be enabled
-  once the repository is public.
+  dispatch, never on pull requests. Branch protection is enabled with 5 required checks.
 
 ## What I would change at scale
 
@@ -288,8 +297,7 @@ watched, with no moves, still looks inactive: use a generous period and read the
 - **Horizontal scaling:** share state via the database/cache, add advisory locks for moves, and
   keep the app stateless (it already is apart from the SQLite file).
 - **Hardening and observability:** signed, expiring invite tokens, shared/per-account rate limits
-  instead of per-process counters, structured logs and metrics/alerting; upgrade image retention to a
-  proper registry lifecycle.
+  instead of per-process counters, and structured logs and metrics/alerting.
 
 ## Licensing
 

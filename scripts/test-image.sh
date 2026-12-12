@@ -7,6 +7,7 @@ IMAGE="${1:-flop7:test}"
 # Pin the scanner image by digest like every other tool (spec 8 / 9.3).
 TRIVY_IMAGE="${TRIVY_IMAGE:-ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb}"
 ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd)
+REV=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
 TMP=$(mktemp -d)
 CID=""
 cleanup() {
@@ -15,10 +16,9 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# The deploy workflow builds the exact SHA tag first and sets SKIP_BUILD=1 here
-# so the image that is smoke-tested is the one that gets pushed (spec 9.2).
+# SKIP_BUILD=1 when the caller already built the exact image to be tested.
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
-  docker build -t "$IMAGE" "$ROOT"
+  docker build --build-arg APP_REVISION="$REV" -t "$IMAGE" "$ROOT"
 fi
 
 # Choose a free host port instead of relying on a fixed one in CI.
@@ -29,6 +29,7 @@ CID=$(docker run -d --name "flop7-test-$$" \
   -e PORT=8080 \
   -e DATABASE_URL='sqlite:////data/flop7.db' \
   -e MIGRATE_ON_START=1 \
+  -e APP_REVISION="$REV" \
   "$IMAGE")
 
 BASE="http://127.0.0.1:$PORT"
@@ -42,7 +43,7 @@ until curl -fsS --max-time 2 "$BASE/api/health" >/dev/null 2>&1; do
   sleep 1
 done
 
-sh "$ROOT/scripts/smoke.sh" "$BASE"
+EXPECTED_REVISION="$REV" sh "$ROOT/scripts/smoke.sh" "$BASE"
 
 # Scan a saved tar instead of mounting the Docker socket (least privilege).
 # --ignore-unfixed => fail only on fixable HIGH/CRITICAL; acknowledged findings

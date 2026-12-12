@@ -1,0 +1,58 @@
+name: Prune abandoned games
+
+# Weekly retention: games inactive for 30 days are deleted on the alwaysdata
+# host. Scheduled runs apply; manual dispatch defaults to a dry run.
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Actually delete abandoned games (default false for a dry run)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prune-games
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: dry-run, then apply with backup when scheduled or confirmed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prune abandoned games on alwaysdata over SSH
+        env:
+          ALWAYS_DATA_SSH_KEY: ${{ secrets.ALWAYS_DATA_SSH_KEY }}
+          ALWAYS_DATA_KNOWN_HOSTS: ${{ secrets.ALWAYS_DATA_KNOWN_HOSTS }}
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+        run: |
+          set -eu
+          if [ -z "$ALWAYS_DATA_KNOWN_HOSTS" ]; then
+            echo "ALWAYS_DATA_KNOWN_HOSTS is not configured; refusing to trust a live scan" >&2
+            exit 1
+          fi
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$ALWAYS_DATA_SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$ALWAYS_DATA_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          if [ "$APPLY" = "true" ]; then
+            REMOTE="cd ~/flop7 && .venv/bin/python scripts/prune_games.py --days 30 && rm -f ~/flop7/data/flop7-prune-backup.db && .venv/bin/python scripts/prune_games.py --days 30 --apply --backup ~/flop7/data/flop7-prune-backup.db && du -h ~/flop7/data/flop7.db"
+          else
+            REMOTE="cd ~/flop7 && .venv/bin/python scripts/prune_games.py --days 30"
+          fi
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -i "$HOME/.ssh/id_ed25519" \
+            gstavrooo@ssh-gstavrooo.alwaysdata.net \
+            "$REMOTE"

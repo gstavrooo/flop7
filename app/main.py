@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import random
 import subprocess
@@ -18,9 +19,9 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from sqlalchemy import insert, select, update
-from sqlalchemy.exc import OperationalError
+from pydantic import BaseModel, Field
+from sqlalchemy import func, insert, select, text, update
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from starlette.background import BackgroundTask
 
 from app import engine as rules
@@ -29,6 +30,7 @@ from app.migrate import apply_migrations
 from app.ratelimit import RateLimiter
 from app.security import (
     BAD_NAMES,
+    DUPLICATE_NAMES,
     GAME_NOT_FOUND,
     SECURITY_HEADERS,
     STALE_WRITE,
@@ -46,23 +48,22 @@ SSE_POLL_SECONDS = 1.0
 MAX_SSE_SECONDS = 55
 RATE_LIMITED = "rate limit exceeded; try again shortly"
 CREATE_WINDOW_SECONDS = 60.0
-# One global lock: every process still relies on the version-guarded UPDATE, but
-# threads in this process must not race to be the one that commits a bot decision.
-_BOT_LOCK = threading.Lock()
+logger = logging.getLogger("flop7")
 
 
 class CreateGameBody(BaseModel):
-    players: list[str]
+    players: list[str] = Field(max_length=6)
     bot: bool = False
+    bot_difficulty: str = "normal"
 
 
 class MoveBody(BaseModel):
-    seat: int
-    version: int
+    seat: int = Field(ge=0, le=5)
+    version: int = Field(ge=0)
 
 
 class TargetBody(MoveBody):
-    target: int
+    target: int = Field(ge=0, le=5)
 
 
 def _now() -> datetime:
@@ -118,6 +119,7 @@ def create_app(
     migrate_on_start: bool | None = None,
     rate_limiter: RateLimiter | None = None,
     revision: str | None = None,
+    max_games: int | None = None,
 ) -> FastAPI:
     """Application factory; tests inject a temporary database and a deterministic rng."""
     url = database_url or get_database_url()
@@ -130,6 +132,10 @@ def create_app(
     limiter = rate_limiter if rate_limiter is not None else RateLimiter()
     create_limit = int(os.environ.get("RATE_CREATE_PER_MIN", "30"))
     sse_limit = int(os.environ.get("RATE_SSE_MAX_PER_IP", "10"))
+    games_limit = max_games if max_games is not None else int(os.environ.get("MAX_GAMES_TOTAL", "10000"))
+    # One lock per app: every process still relies on the version-guarded
+    # UPDATE, but threads in this process must not race to commit a bot decision.
+    bot_lock = threading.Lock()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -138,7 +144,7 @@ def create_app(
         yield
         db_engine.dispose()
 
-    app = FastAPI(title="Flop7", lifespan=lifespan)
+    app = FastAPI(title="Flop7", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db_engine = db_engine
 
     @app.middleware("http")
@@ -168,7 +174,10 @@ def create_app(
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, exc: RequestValidationError):
         errors = exc.errors()
-        detail = errors[0].get("msg", "invalid request") if errors else "invalid request"
+        if errors and errors[0].get("type") in {"too_long", "greater_than_equal", "less_than_equal"}:
+            detail = "invalid request"
+        else:
+            detail = errors[0].get("msg", "invalid request") if errors else "invalid request"
         return JSONResponse(status_code=422, content={"detail": detail})
 
     def load_row(connection, game_id: str):
@@ -185,7 +194,7 @@ def create_app(
 
     def drive_bot(game_id: str) -> None:
         """Poll-driven bot decisions: one committed version per decision (spec 2.4)."""
-        with _BOT_LOCK:
+        with bot_lock:
             for _ in range(3):
                 try:
                     with db_engine.connect() as connection:
@@ -202,6 +211,7 @@ def create_app(
                     new_state = rules.bot_move(state, bot_rng)
                     new_state["bot_due_at"] = time.time() + BOT_DELAY_SECONDS
                 except rules.IllegalMove:
+                    logger.debug("bot move rejected for game %s", game_id, exc_info=True)
                     return  # e.g. no cards left; the next poll can try again
 
                 try:
@@ -223,32 +233,39 @@ def create_app(
                                 seat=seat,
                                 action=decision["action"],
                                 target=decision.get("target"),
+                                round=new_state["round"],
                                 created_at=_now(),
                             )
                         )
                     return
                 except OperationalError:
+                    logger.warning("bot commit failed for game %s", game_id, exc_info=True)
                     return  # SQLite write lock lost; the next poll sees the winner's version
 
     def commit_move(game_id: str, version: int, seat: int, action: str, target, new_state) -> dict[str, Any]:
         # The guarded UPDATE is the single write path for state (spec 7).
-        with db_engine.begin() as connection:
-            result = connection.execute(
-                update(games)
-                .where(games.c.id == game_id, games.c.version == version)
-                .values(state=json.dumps(new_state), version=version + 1, winner=new_state["winner"])
-            )
-            if result.rowcount != 1:
-                raise HTTPException(status_code=409, detail=STALE_WRITE)
-            connection.execute(
-                insert(moves).values(
-                    game_id=game_id,
-                    seat=seat,
-                    action=action,
-                    target=target,
-                    created_at=_now(),
+        try:
+            with db_engine.begin() as connection:
+                result = connection.execute(
+                    update(games)
+                    .where(games.c.id == game_id, games.c.version == version)
+                    .values(state=json.dumps(new_state), version=version + 1, winner=new_state["winner"])
                 )
-            )
+                if result.rowcount != 1:
+                    raise HTTPException(status_code=409, detail=STALE_WRITE)
+                connection.execute(
+                    insert(moves).values(
+                        game_id=game_id,
+                        seat=seat,
+                        action=action,
+                        target=target,
+                        round=new_state["round"],
+                        created_at=_now(),
+                    )
+                )
+        except OperationalError:
+            logger.warning("commit failed for game %s", game_id, exc_info=True)
+            raise
         return _state_view(new_state, game_id, version + 1)
 
     def do_move(game_id: str, body: MoveBody, action: str, token: str | None, target=None) -> dict[str, Any]:
@@ -267,6 +284,10 @@ def create_app(
                     new_state = rules.stay(state, body.seat)
                 elif action == "next":
                     new_state = rules.start_round(rules.next_round(state), bot_rng)
+                elif action == "rematch":
+                    new_state = rules.rematch(state, bot_rng)
+                    if any(player["bot"] for player in new_state["players"]):
+                        new_state["bot_due_at"] = time.time() + BOT_DELAY_SECONDS
                 else:
                     new_state = rules.target(state, body.seat, target, bot_rng)
             except rules.IllegalMove as exc:
@@ -277,6 +298,17 @@ def create_app(
     def health() -> dict[str, Any]:
         return {"ok": True, "revision": app_revision}
 
+    @app.get("/api/ready")
+    def ready() -> dict[str, Any]:
+        try:
+            with db_engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+                connection.execute(select(games).limit(1))
+        except SQLAlchemyError as exc:
+            logger.warning("readiness check failed", exc_info=True)
+            raise HTTPException(status_code=503, detail="not ready") from exc
+        return {"ok": True, "revision": app_revision}
+
     @app.post("/api/games", status_code=201)
     def create_game(body: CreateGameBody) -> dict[str, Any]:
         names = [name.strip() for name in body.players]
@@ -284,8 +316,23 @@ def create_app(
             raise HTTPException(status_code=422, detail=rules.BAD_PLAYER_COUNT)
         if any(not 1 <= len(name) <= 20 for name in names):
             raise HTTPException(status_code=422, detail=BAD_NAMES)
+        display_names = names + (["Bot"] if body.bot else [])
+        if len(set(display_names)) != len(display_names):
+            raise HTTPException(status_code=422, detail=DUPLICATE_NAMES)
 
-        state = rules.start_round(rules.new_game(names, bot=body.bot, rng=bot_rng), bot_rng)
+        if games_limit > 0:
+            with db_engine.connect() as connection:
+                count = connection.execute(select(func.count()).select_from(games)).scalar_one()
+            if count >= games_limit:
+                raise HTTPException(status_code=429, detail=RATE_LIMITED, headers={"Retry-After": "3600"})
+
+        try:
+            state = rules.start_round(
+                rules.new_game(names, bot=body.bot, bot_difficulty=body.bot_difficulty, rng=bot_rng),
+                bot_rng,
+            )
+        except rules.IllegalMove as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         if body.bot:
             state["bot_due_at"] = time.time() + BOT_DELAY_SECONDS
         game_id = new_game_id()
@@ -342,6 +389,14 @@ def create_app(
     ) -> dict[str, Any]:
         return do_move(game_id, body, "target", x_seat_token, body.target)
 
+    @app.post("/api/games/{game_id}/rematch")
+    def rematch(
+        game_id: str,
+        body: MoveBody,
+        x_seat_token: str | None = Header(default=None, alias="X-Seat-Token"),
+    ) -> dict[str, Any]:
+        return do_move(game_id, body, "rematch", x_seat_token)
+
     @app.get("/api/games/{game_id}")
     def get_game(game_id: str) -> dict[str, Any]:
         with db_engine.connect() as connection:
@@ -351,6 +406,30 @@ def create_app(
         with db_engine.connect() as connection:
             row = load_row(connection, game_id)
         return _state_view(json.loads(row.state), game_id, row.version)
+
+    @app.get("/api/games/{game_id}/history")
+    def history(game_id: str) -> dict[str, Any]:
+        with db_engine.connect() as connection:
+            if load_row(connection, game_id) is None:
+                raise HTTPException(status_code=404, detail=GAME_NOT_FOUND)
+            entries = connection.execute(
+                select(moves.c.seat, moves.c.action, moves.c.target, moves.c.round, moves.c.created_at)
+                .where(moves.c.game_id == game_id)
+                .order_by(moves.c.id.asc())
+            ).all()
+        return {
+            "id": game_id,
+            "moves": [
+                {
+                    "seat": entry.seat,
+                    "action": entry.action,
+                    "target": entry.target,
+                    "round": entry.round,
+                    "created_at": entry.created_at.isoformat() if entry.created_at is not None else None,
+                }
+                for entry in entries
+            ],
+        }
 
     @app.get("/api/games/{game_id}/events")
     async def events(

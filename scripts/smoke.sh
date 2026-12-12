@@ -11,6 +11,11 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 body=$(curl -fsS --max-time 10 "$BASE/api/health") || fail "health request failed"
 printf '%s' "$body" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("ok") is True' \
   || fail "health response is not ok"
+if [ -n "${EXPECTED_REVISION:-}" ]; then
+  printf '%s' "$body" | EXPECTED_REVISION="$EXPECTED_REVISION" python3 -c \
+    'import json,os,sys; assert json.load(sys.stdin).get("revision") == os.environ["EXPECTED_REVISION"]' \
+    || fail "health revision does not match EXPECTED_REVISION"
+fi
 
 # 2. Frontend is served.
 curl -fsS --max-time 10 "$BASE/" | grep -q 'FLOP7' || fail "frontend page not served"

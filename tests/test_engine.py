@@ -24,9 +24,9 @@ RNG = FixedRng()
 BAD_PLAYERS = "a game needs 2 to 6 players including the optional bot"
 
 
-def make_state(names=("A", "B"), *, bot: bool = False, deck=()):
+def make_state(names=("A", "B"), *, bot: bool = False, deck=(), bot_difficulty: str = "normal"):
     """Build a game and override the deck. `deck` is given in draw order."""
-    state = engine.new_game(list(names), bot=bot, rng=FixedRng())
+    state = engine.new_game(list(names), bot=bot, bot_difficulty=bot_difficulty, rng=FixedRng())
     if deck:
         state["deck"] = list(reversed(deck))
         state["discard"] = []
@@ -362,6 +362,8 @@ def test_error_strings_are_verbatim():
         "NO_CARDS_LEFT": "no cards left",
         "TOO_MANY_AUTOMATIC": "too many automatic moves",
         "BAD_PLAYER_COUNT": BAD_PLAYERS,
+        "BAD_BOT_DIFFICULTY": "unknown bot difficulty",
+        "REMATCH_UNAVAILABLE": "rematch is only available after a win",
     }
     for name, text in expected.items():
         assert getattr(engine, name) == text
@@ -397,11 +399,21 @@ def test_new_game_player_count_validation():
     assert solo["players"][1]["bot"] is True
 
 
+def test_new_game_bot_difficulty_validation_and_storage():
+    assert engine.new_game(["A", "B"], rng=RNG)["bot_difficulty"] == "normal"
+    assert engine.new_game(["A", "B"], bot_difficulty="cautious", rng=RNG)["bot_difficulty"] == "cautious"
+    assert engine.new_game(["A", "B"], bot_difficulty="greedy", rng=RNG)["bot_difficulty"] == "greedy"
+    assert_error(
+        lambda: engine.new_game(["A", "B"], bot_difficulty="brutal", rng=RNG),
+        engine.BAD_BOT_DIFFICULTY,
+    )
+
+
 # --- 2.4 Bot -----------------------------------------------------------------
 
 
-def bot_state(numbers, *, second: bool = False):
-    state = make_state(names=("A",), bot=True)
+def bot_state(numbers, *, second: bool = False, bot_difficulty: str = "normal"):
+    state = make_state(names=("A",), bot=True, bot_difficulty=bot_difficulty)
     state["turn"] = 1
     state["players"][1]["numbers"] = list(numbers)
     state["players"][1]["second"] = second
@@ -414,6 +426,35 @@ def test_bot_banks_at_18_points_or_four_numbers_unless_protected():
     assert engine.bot_action(bot_state([1, 2, 3]))["action"] == "hit"
     assert engine.bot_action(bot_state([12, 6], second=True))["action"] == "hit"
     assert engine.bot_action(bot_state([1, 2, 3, 4], second=True))["action"] == "hit"
+
+
+def test_bot_difficulty_threshold_boundaries():
+    # Cautious: stay at 12 points or 3 numbers.
+    assert engine.bot_action(bot_state([11], bot_difficulty="cautious"))["action"] == "hit"
+    assert engine.bot_action(bot_state([12], bot_difficulty="cautious"))["action"] == "stay"
+    assert engine.bot_action(bot_state([0, 1, 2], bot_difficulty="cautious"))["action"] == "stay"
+    assert engine.bot_action(bot_state([0, 1], bot_difficulty="cautious"))["action"] == "hit"
+    assert engine.bot_action(bot_state([12], bot_difficulty="cautious", second=True))["action"] == "hit"
+    # Normal: stay at 18 points or 4 numbers (17 / 3 numbers still hits).
+    assert engine.bot_action(bot_state([12, 5]))["action"] == "hit"
+    assert engine.bot_action(bot_state([12, 6]))["action"] == "stay"
+    assert engine.bot_action(bot_state([0, 1, 2]))["action"] == "hit"
+    assert engine.bot_action(bot_state([0, 1, 2, 3]))["action"] == "stay"
+    # Greedy: stay at 26 points or 5 numbers.
+    assert engine.bot_action(bot_state([12, 11, 2], bot_difficulty="greedy"))["action"] == "hit"
+    assert engine.bot_action(bot_state([12, 11, 3], bot_difficulty="greedy"))["action"] == "stay"
+    assert engine.bot_action(bot_state([1, 2, 3, 4], bot_difficulty="greedy"))["action"] == "hit"
+    assert engine.bot_action(bot_state([1, 2, 3, 4, 5], bot_difficulty="greedy"))["action"] == "stay"
+    assert engine.bot_action(bot_state([12, 11, 3], bot_difficulty="greedy", second=True))["action"] == "hit"
+
+
+def test_bot_action_defaults_to_normal_without_stored_difficulty():
+    state = bot_state([12, 6])
+    del state["bot_difficulty"]  # backcompat for games created before the field existed
+    assert engine.bot_action(state)["action"] == "stay"
+    state = bot_state([0, 1, 2])
+    del state["bot_difficulty"]
+    assert engine.bot_action(state)["action"] == "hit"
 
 
 def test_bot_targets_strongest_opponent():
@@ -471,19 +512,111 @@ def test_bot_move_applies_the_decision():
     assert banked["players"][1]["status"] == "stayed"
 
 
+# --- Same-room rematch -------------------------------------------------------
+
+
+def test_rematch_before_a_win_is_rejected():
+    state = make_state(deck=[5])
+    assert_error(lambda: engine.rematch(state, RNG), engine.REMATCH_UNAVAILABLE)
+    tied = copy.deepcopy(state)
+    tied["round_over"] = True
+    tied["winner"] = None
+    assert_error(lambda: engine.rematch(tied, RNG), engine.REMATCH_UNAVAILABLE)
+
+
+def test_rematch_resets_totals_deck_and_round_and_deals():
+    state = make_state(names=("A",), bot=True, bot_difficulty="greedy")
+    state["winner"] = 0
+    state["round"] = 5
+    state["turn"] = 1
+    state["round_over"] = True
+    state["pending"] = [{"kind": "freeze", "by": 0, "target": None, "source": "hit"}]
+    state["last_round"] = [{"seat": 0, "points": 10, "status": "stayed", "flop7": False}]
+    state["events"] = [{"id": 99, "type": "win", "seat": 0}]
+    state["next_event_id"] = 100
+    state["discard"] = [9, 8]
+    state["deck"] = [1]
+    state["deal_index"] = 1
+    state["deal_starter"] = 1
+    state["players"][0].update(
+        total=210,
+        numbers=[5, 6],
+        mods=["+2"],
+        second=True,
+        frozen=True,
+        status="bust",
+        round_score=7,
+        round_flop7=True,
+    )
+    state["players"][1].update(total=150, numbers=[3], mods=[], status="stayed", round_score=3)
+    before = copy.deepcopy(state)
+
+    new = engine.rematch(state, FixedRng(reverse=True))
+
+    assert state == before  # rematch is pure like every other engine function
+    assert new["winner"] is None
+    assert new["round"] == 1 and new["turn"] == 0 and new["round_over"] is False
+    assert new["pending"] == [] and new["last_round"] is None
+    assert new["discard"] == []
+    assert new["bot_difficulty"] == "greedy"
+    assert "deal_index" not in new and "deal_starter" not in new
+    assert [(p["name"], p["bot"]) for p in new["players"]] == [("A", False), ("Bot", True)]
+    assert [p["total"] for p in new["players"]] == [0, 0]
+    # The opening deal dealt one fresh card per player from a full 94-card deck.
+    assert [p["numbers"] for p in new["players"]] == [[0], [1]]
+    assert len(new["deck"]) == 92
+    assert all(
+        p["mods"] == []
+        and p["second"] is False
+        and p["frozen"] is False
+        and p["status"] == "active"
+        and p["round_score"] == 0
+        and p["round_flop7"] is False
+        for p in new["players"]
+    )
+    assert [event["id"] for event in new["events"]] == [1, 2]
+    assert new["next_event_id"] == 3
+
+
 # --- 2.5 / 4.3 Public view & events ------------------------------------------
 
 
 def test_public_view_hides_deck_and_derives_fields():
-    state = make_state(deck=[5])
+    state = make_state(deck=[5], bot_difficulty="greedy")
+    state["bot_due_at"] = 123.0
+    state["deal_index"] = 1
+    state["deal_starter"] = 0
     view = engine.public_view(state)
     assert "deck" not in view
+    assert "bot_due_at" not in view
+    assert "deal_index" not in view and "deal_starter" not in view
+    assert set(view) == {
+        "players",
+        "discard",
+        "round",
+        "turn",
+        "round_over",
+        "winner",
+        "pending",
+        "last_round",
+        "events",
+        "next_event_id",
+        "bot_difficulty",
+        "deck_count",
+        "scores",
+        "targets",
+    }
+    assert view["bot_difficulty"] == "greedy"
     assert view["deck_count"] == len(state["deck"])
     assert view["players"][0]["score"] == 0
     assert view["scores"] == [0, 0]
     assert view["targets"] == []
     view["players"][0]["name"] = "changed"
     assert state["players"][0]["name"] == "A"
+    # Games created before bot_difficulty existed default to "normal" in the view.
+    legacy = copy.deepcopy(state)
+    del legacy["bot_difficulty"]
+    assert engine.public_view(legacy)["bot_difficulty"] == "normal"
 
 
 def test_events_have_unique_monotonic_ids_and_are_capped_at_twelve():

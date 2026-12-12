@@ -42,6 +42,9 @@ def test_prune_games_workflow() -> None:
     assert "--backup" in workflow
     assert "flop7-prune-backup.db" in workflow
     assert "du -h ~/flop7/data/flop7.db" in workflow
+    # The SSH shell does not inherit the site's DATABASE_URL; the script must
+    # be pointed at the live DB on the host (\$HOME expands remotely).
+    assert "DATABASE_URL=sqlite://\\$HOME/flop7/data/flop7.db" in workflow
 
 
 def test_alwaysdata_workflow_ref_guard_is_an_allowlist() -> None:

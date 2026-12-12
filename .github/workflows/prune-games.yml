@@ -49,11 +49,12 @@ jobs:
           chmod 600 "$HOME/.ssh/known_hosts"
           # The site's DATABASE_URL lives in the uvicorn environment, not in
           # this SSH shell; point the script at the live DB explicitly. \$HOME
-          # must expand on the host, not on the runner.
+          # must expand on the host, not on the runner, and the URL needs four
+          # slashes: sqlite:////abs/path is absolute, sqlite:///abs is relative.
           if [ "$APPLY" = "true" ]; then
-            REMOTE="cd ~/flop7 && DATABASE_URL=sqlite://\$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30 && rm -f ~/flop7/data/flop7-prune-backup.db && DATABASE_URL=sqlite://\$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30 --apply --backup ~/flop7/data/flop7-prune-backup.db && du -h ~/flop7/data/flop7.db"
+            REMOTE="cd ~/flop7 && ls -l ~/flop7/data/flop7.db && DATABASE_URL=sqlite:////\$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30 && rm -f ~/flop7/data/flop7-prune-backup.db && DATABASE_URL=sqlite:////\$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30 --apply --backup ~/flop7/data/flop7-prune-backup.db && du -h ~/flop7/data/flop7.db"
           else
-            REMOTE="cd ~/flop7 && DATABASE_URL=sqlite://\$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30"
+            REMOTE="cd ~/flop7 && ls -l ~/flop7/data/flop7.db && DATABASE_URL=sqlite:////\$HOME/flop7/data/flop7.db .venv/bin/python scripts/prune_games.py --days 30"
           fi
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -i "$HOME/.ssh/id_ed25519" \

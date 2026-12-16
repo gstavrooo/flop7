@@ -22,10 +22,18 @@ Opener = Callable[..., Any]
 
 DEFAULT_API_BASE = "https://api.alwaysdata.com/v1"
 SITE_TYPE = "user_program"
+# alwaysdata has short outages (HTTP 503 "API temporarily unavailable") and rate
+# limits; retry those instead of failing a deploy on a single blip.
+RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+RETRY_DELAYS = (2, 5, 15)
 
 
 class AlwaysDataError(RuntimeError):
     """A fatal problem talking to alwaysdata or validating its state."""
+
+
+class TransientAlwaysDataError(AlwaysDataError):
+    """A failure worth retrying: rate limit, server error, or a network blip."""
 
 
 def basic_auth(token: str, account: str) -> str:
@@ -60,10 +68,33 @@ def api_call(
             raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:500]
-        raise AlwaysDataError(f"alwaysdata API {method} {path}: HTTP {exc.code}: {detail}") from None
-    except urllib.error.URLError as exc:
-        raise AlwaysDataError(f"alwaysdata API {method} {path}: {exc.reason}") from None
+        message = f"alwaysdata API {method} {path}: HTTP {exc.code}: {detail}"
+        if exc.code in RETRY_STATUS:
+            raise TransientAlwaysDataError(message) from None
+        raise AlwaysDataError(message) from None
+    except (urllib.error.URLError, TimeoutError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise TransientAlwaysDataError(f"alwaysdata API {method} {path}: {reason}") from None
     return json.loads(raw) if raw else {}
+
+
+def with_retries(
+    call: Callable[[], Any],
+    *,
+    attempts: int = len(RETRY_DELAYS) + 1,
+    delays: tuple[int, ...] = RETRY_DELAYS,
+    sleep: Callable[[int], None] = time.sleep,
+) -> Any:
+    """Run ``call``, retrying transient API failures with a bounded backoff."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return call()
+        except TransientAlwaysDataError as error:
+            if attempt == attempts:
+                raise
+            delay = delays[min(attempt - 1, len(delays) - 1)]
+            print(f"alwaysdata: {error}; retrying in {delay}s ({attempt}/{attempts})", flush=True)
+            sleep(delay)
 
 
 def entries(payload: Any) -> list[dict[str, Any]]:
@@ -164,7 +195,12 @@ def wait_for_health(
     )
 
 
-def main(*, api: Callable[..., Any] | None = None, opener: Opener | None = None) -> None:
+def main(
+    *,
+    api: Callable[..., Any] | None = None,
+    opener: Opener | None = None,
+    sleep: Callable[[int], None] = time.sleep,
+) -> None:
     token = os.environ.get("ALWAYS_DATA_API_KEY")
     account = os.environ.get("ALWAYS_DATA_ACCOUNT")
     if not token or not account:
@@ -179,7 +215,7 @@ def main(*, api: Callable[..., Any] | None = None, opener: Opener | None = None)
     opener_fn: Opener = urllib.request.urlopen if opener is None else opener
 
     def call(method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-        return api_fn(method, path, token, account, body, base=base)
+        return with_retries(lambda: api_fn(method, path, token, account, body, base=base), sleep=sleep)
 
     site = find_site(call("GET", "/site/"), address)
     if site is None:

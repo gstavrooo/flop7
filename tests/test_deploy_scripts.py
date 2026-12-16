@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import io
+import urllib.error
 from pathlib import Path
 from types import ModuleType
 from typing import Self
@@ -211,6 +213,93 @@ def test_alwaysdata_health_poll_times_out() -> None:
             sleep=lambda _: None,
             opener=opener,
         )
+
+
+def test_alwaysdata_api_call_classifies_transient_http_errors(monkeypatch) -> None:
+    """A 503 is retryable; a 404 is a fatal configuration error."""
+
+    def failing(code: int):
+        def urlopen(_request, *, timeout: float):
+            raise urllib.error.HTTPError(
+                "https://api.alwaysdata.com/v1/site/",
+                code,
+                "error",
+                {},
+                io.BytesIO(b"detail"),
+            )
+
+        return urlopen
+
+    monkeypatch.setattr(alwaysdata.urllib.request, "urlopen", failing(503))
+    with pytest.raises(alwaysdata.TransientAlwaysDataError, match="HTTP 503"):
+        alwaysdata.api_call("GET", "/site/", "token", "gstavrooo")
+
+    monkeypatch.setattr(alwaysdata.urllib.request, "urlopen", failing(404))
+    with pytest.raises(alwaysdata.AlwaysDataError, match="HTTP 404") as info:
+        alwaysdata.api_call("GET", "/site/", "token", "gstavrooo")
+    assert not isinstance(info.value, alwaysdata.TransientAlwaysDataError)
+
+
+def test_alwaysdata_api_call_retries_network_errors(monkeypatch) -> None:
+    def urlopen(_request, *, timeout: float):
+        raise urllib.error.URLError("connection reset")
+
+    monkeypatch.setattr(alwaysdata.urllib.request, "urlopen", urlopen)
+    with pytest.raises(alwaysdata.TransientAlwaysDataError, match="connection reset"):
+        alwaysdata.api_call("GET", "/site/", "token", "gstavrooo")
+
+
+def test_with_retries_recovers_from_transient_errors() -> None:
+    calls: list[int] = []
+    slept: list[int] = []
+
+    def flaky():
+        calls.append(len(calls) + 1)
+        if len(calls) < 3:
+            raise alwaysdata.TransientAlwaysDataError("HTTP 503")
+        return "ok"
+
+    assert alwaysdata.with_retries(flaky, attempts=4, sleep=slept.append) == "ok"
+    assert len(calls) == 3
+    assert slept == [2, 5]
+
+
+def test_with_retries_gives_up_after_attempts() -> None:
+    def broken():
+        raise alwaysdata.TransientAlwaysDataError("HTTP 503")
+
+    with pytest.raises(alwaysdata.TransientAlwaysDataError, match="HTTP 503"):
+        alwaysdata.with_retries(broken, attempts=3, delays=(0,), sleep=lambda _: None)
+
+
+def test_with_retries_does_not_retry_fatal_errors() -> None:
+    calls: list[int] = []
+
+    def fatal():
+        calls.append(1)
+        raise alwaysdata.AlwaysDataError("HTTP 404")
+
+    with pytest.raises(alwaysdata.AlwaysDataError, match="HTTP 404"):
+        alwaysdata.with_retries(fatal, sleep=lambda _: None)
+    assert calls == [1]
+
+
+def test_alwaysdata_main_retries_a_transient_site_lookup(monkeypatch, tmp_path) -> None:
+    output = _deploy_env(monkeypatch, tmp_path)
+    calls: list[tuple[str, str]] = []
+
+    def flaky_api(method: str, path: str, token: str, account: str, body=None, *, base=None):
+        calls.append((method, path))
+        if len(calls) == 1:
+            raise alwaysdata.TransientAlwaysDataError("alwaysdata API GET /site/: HTTP 503")
+        return [{"id": 2, "type": "user_program", "addresses": ["gstavrooo.alwaysdata.net"]}]
+
+    def opener(_url: str, *, timeout: float) -> FakeResponse:
+        return FakeResponse(b'{"ok": true, "revision": "new"}')
+
+    alwaysdata.main(api=flaky_api, opener=opener, sleep=lambda _: None)
+    assert calls == [("GET", "/site/"), ("GET", "/site/")]
+    assert output.read_text(encoding="utf-8") == "site_id=2\nservice_url=https://gstavrooo.alwaysdata.net\n"
 
 
 def test_alwaysdata_workflow_follows_main_automatically() -> None:
